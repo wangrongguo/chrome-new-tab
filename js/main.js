@@ -225,19 +225,19 @@ showMoreBtn.addEventListener('click', () => {
     }
     isExpanded = !isExpanded; // 切换状态
 });
-// 天气图标映射配置
+// 天气图标映射配置：值为 index.html 里 sprite 的 symbol id
 const WEATHER_ICON_MAP = {
-    '晴': 'fa-sun',
-    '多云': 'fa-cloud',
-    '少云': 'fa-smog',
-    '阴': 'fa-smog',
-    '小雨': 'fa-cloud-rain',
-    '晴间多云': 'fa-cloud-sun',
-    '阵雨': 'fa-poo-storm',
-    '雷阵雨': 'fa-bolt',
-    '雷阵雨伴有冰雹': 'fa-snowflake',
-    '雨夹雪': 'fa-snowflake',
-    '小雪': 'fa-snowflake'
+    '晴': 'i-sun',
+    '多云': 'i-cloud',
+    '少云': 'i-smog',
+    '阴': 'i-smog',
+    '小雨': 'i-cloud-rain',
+    '晴间多云': 'i-cloud-sun',
+    '阵雨': 'i-poo-storm',
+    '雷阵雨': 'i-bolt',
+    '雷阵雨伴有冰雹': 'i-snowflake',
+    '雨夹雪': 'i-snowflake',
+    '小雪': 'i-snowflake'
 };
 /**
  * 更新天气信息
@@ -256,11 +256,13 @@ function updateWeatherInfo(weatherData, suffix = '') {
     setText(`weather-temperature${suffix}`, `${weatherData.tempMax}°C / ${weatherData.tempMin}°C`);
     setText(`weather-humidity${suffix}`, `湿度: ${weatherData.humidity}%`);
     setText(`weather-wind${suffix}`, `${weatherData.windDirDay}/${weatherData.windScaleDay}级`);
-    // 更新天气图标
+    // 更新天气图标（切换 sprite 中的 symbol）
     const weatherIcon = document.getElementById(`weather-icon${suffix}`);
     if (weatherIcon) {
-        weatherIcon.setAttribute('class', 'fas weather-icon');
-        weatherIcon.classList.add(WEATHER_ICON_MAP[weatherData.textDay] || 'fa-umbrella');
+        const use = weatherIcon.querySelector('use');
+        if (use) {
+            use.setAttribute('href', `#${WEATHER_ICON_MAP[weatherData.textDay] || 'i-umbrella'}`);
+        }
     }
     // 如果是今天天气（suffix为空），触发天气变脸效果
     if (suffix === '') {
@@ -457,8 +459,6 @@ async function fetchWeather() {
 // 主题切换功能
 function initThemeToggle() {
     const themeToggleBtn = document.querySelector('.theme-toggle');
-    const themeIcon = themeToggleBtn.querySelector('i');
-    const themeText = themeToggleBtn.querySelector('span');
     // 从localStorage获取保存的主题
     const savedTheme = localStorage.getItem('theme') || 'light';
     document.documentElement.setAttribute('data-theme', savedTheme);
@@ -474,15 +474,13 @@ function initThemeToggle() {
     });
 }
 function updateThemeButton(theme) {
-    const themeIcon = document.querySelector('.theme-toggle i');
+    const themeIcon = document.querySelector('.theme-toggle .icon');
     const themeText = document.querySelector('.theme-toggle span');
-    if (theme === 'dark') {
-        themeIcon.className = 'fas fa-moon';
-        themeText.textContent = '切换亮色';
-    } else {
-        themeIcon.className = 'fas fa-sun';
-        themeText.textContent = '切换暗色';
-    }
+    if (!themeIcon || !themeText) return;
+    const use = themeIcon.querySelector('use');
+    const isDark = theme === 'dark';
+    if (use) use.setAttribute('href', isDark ? '#i-moon' : '#i-sun');
+    themeText.textContent = isDark ? '切换亮色' : '切换暗色';
 }
 // 监听便签变化（同页保存、日历勾选、其他标签页修改都会触发）
 onNotesChanged(() => { renderNotes(); });

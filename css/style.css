@@ -10,6 +10,38 @@
     --bg-100: #F5ECD7;
     --bg-200: #E6DCC6;
     --bg-300: #D4C8B0;
+
+    /* ---- 语义 token：与主题无关的通用值，集中在此维护 ---- */
+    --on-accent: #ffffff;            /* 强调色/深色块上的文字与图标 */
+    --surface-100: #fefefe;          /* 便签弹窗表面 */
+    --surface-200: #ffffff;          /* 确认弹窗表面 */
+    --border-100: #d8d8d8;           /* 弹窗描边 */
+    --text-300: #aaaaaa;             /* 弱化图标（弹窗关闭按钮） */
+    --text-400: #888888;             /* 更弱说明文字 */
+    --note-bg: #F5ECD7;              /* 便签纸底色 */
+    --note-bg-expired: #f0f0f0;      /* 过期便签底色 */
+    --holiday-accent: #B87F5D;       /* 节假日卡片主色 */
+    --holiday-text: #a52a2a;         /* 日历里的节日文字 */
+    --success: #3cb690;
+    --danger: #ee283c;
+    --overlay-weak: rgba(0, 0, 0, 0.4);    /* 模态遮罩 */
+    --overlay-strong: rgba(0, 0, 0, 0.5);  /* 确认弹窗遮罩 */
+    --overlay-tint: rgba(0, 0, 0, 0.2);    /* 卡片内的暗色图标底 */
+    --glass: rgba(255, 255, 255, 0.95);    /* 白玻璃提示框 */
+    --glass-weak: rgba(255, 255, 255, 0.1);
+    --shadow-1: 0 2px 10px rgba(0, 0, 0, 0.05);
+    --shadow-2: 0 2px 10px rgba(0, 0, 0, 0.1);
+    --shadow-3: 0 4px 12px rgba(0, 0, 0, 0.1);
+    --shadow-4: 0 6px 15px rgba(0, 0, 0, 0.08);
+    --shadow-5: 0 4px 15px rgba(0, 0, 0, 0.1);
+    --shadow-6: 0 0 20px rgba(0, 0, 0, 0.2);
+    /* ---- 天气效果配色 ---- */
+    --sky-sun: #FFD700;
+    --sky-sun-glow: rgba(255, 215, 0, 0.6);
+    --cloud-soft: rgba(255, 255, 255, 0.6);
+    --rain-drop: rgba(100, 149, 237, 0.6);
+    --snow-flake: #ffffff;
+    --star: #ffffff;
 }
 
 :root[data-theme="dark"] {
@@ -24,6 +56,43 @@
     --bg-100: #1a1a1a;
     --bg-200: #2a2a2a;
     --bg-300: #333333;
+}
+
+/* ============================================
+   图标：内联 SVG sprite（替代 Font Awesome 字体图标）
+   ============================================ */
+.icon-sprite {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+}
+
+.icon {
+    width: 1em;
+    height: 1em;
+    fill: currentColor;
+    display: inline-block;
+    vertical-align: -0.125em;
+    flex: none;
+}
+
+.icon-3x {
+    width: 3em;
+    height: 3em;
+}
+
+/* 原 fa-pulse 是 8 步跳变，这里改成匀速旋转 */
+.icon-spin {
+    animation: iconSpin 2s linear infinite;
+}
+
+@keyframes iconSpin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .icon-spin { animation: none; }
 }
 
 body {
@@ -43,7 +112,7 @@ body {
     max-height: 720px;
     background: var(--bg-100);
     border-radius: 12px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-3);
     display: grid;
     grid-template-columns: 60px 586px 600px;
     gap: 0;
@@ -68,7 +137,7 @@ body {
     width: 32px;
     height: 32px;
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -99,7 +168,7 @@ body {
 }
 .nav-item:hover {
     transform: translateY(-3px) rotate(1deg);
-    box-shadow: 0 6px 15px rgba(0, 0, 0, 0.08);
+    box-shadow: var(--shadow-4);
 }
 .nav-icon {
     width: 28px;
@@ -124,7 +193,7 @@ body {
     background-color: var(--primary-100);
     padding: 12px 0px;
     border-radius: 8px;
-    color: white;
+    color: var(--on-accent);
     margin-bottom: 20px;
     font-size: 3.7em;
     text-align: center;
@@ -160,20 +229,20 @@ body {
     align-items: center;
     gap: 10px;
     padding: 8px;
-    background: #B87F5D;
+    background: var(--holiday-accent);
     border-radius: 6px;
-    color: white;
+    color: var(--on-accent);
     margin-bottom: 8px;
     display: none;
 }
 .holiday-card:hover {
     transform: translateY(-3px) rotate(1deg);
-    box-shadow: 0 6px 15px #B87F5D;
+    box-shadow: 0 6px 15px var(--holiday-accent);
 }
 .holiday-icon {
     width: 28px;
     height: 28px;
-    background: rgba(0, 0, 0, 0.2);
+    background: var(--overlay-tint);
     border-radius: 6px;
     display: flex;
     align-items: center;
@@ -210,7 +279,7 @@ body {
 .schedule-tab {
     padding: 5px 12px;
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     border-radius: 12px;
     font-size: 0.75em;
     cursor: pointer;
@@ -227,32 +296,32 @@ body {
     position: relative;
     flex: 1 1 calc(33.33% - 8px);
     padding: 10px 20px;
-    background: #F5ECD7;
+    background: var(--note-bg);
     border-radius: 6px;
     font-size: 1em;
     margin-bottom: 10px;
     box-sizing: border-box;
     overflow: hidden;
+}
 
-    .note-checkbox {
-        margin-right: 8px;
-        cursor: pointer;
-    }
+.schedule-item .note-checkbox {
+    margin-right: 8px;
+    cursor: pointer;
+}
 
-    .note-checkbox:hover {
-        accent-color: var(--primary-100);
-        outline: 2px solid var(--primary-200);
-    }
+.schedule-item .note-checkbox:hover {
+    accent-color: var(--primary-100);
+    outline: 2px solid var(--primary-200);
+}
 
-    .rili-checkbox {
-        margin-right: 8px;
-        cursor: pointer;
-    }
+.schedule-item .rili-checkbox {
+    margin-right: 8px;
+    cursor: pointer;
+}
 
-    .rili-checkbox:hover {
-        accent-color: var(--primary-100);
-        outline: 2px solid var(--primary-200);
-    }
+.schedule-item .rili-checkbox:hover {
+    accent-color: var(--primary-100);
+    outline: 2px solid var(--primary-200);
 }
 .schedule-item:hover {
     transform: translateY(-3px) rotate(1deg);
@@ -346,7 +415,7 @@ body {
     padding: 5px 10px;
     border: none;
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     border-radius: 4px;
     cursor: pointer;
     font-size: 0.8em;
@@ -366,20 +435,20 @@ body {
     width: 100%;
     height: 100%;
     overflow: auto;
-    background-color: rgba(0, 0, 0, 0.4);
+    background-color: var(--overlay-weak);
 }
 
 .modal-content {
-    background-color: #fefefe;
+    background-color: var(--surface-100);
     margin: 15% auto;
     padding: 20px;
-    border: 1px solid #888;
+    border: 1px solid var(--border-100);
     width: 600px;
     border-radius: 8px;
 }
 
 .close {
-    color: #aaa;
+    color: var(--text-300);
     float: right;
     margin-top: -10px;
     margin-right: -8px;
@@ -387,7 +456,7 @@ body {
 
 .close:hover,
 .close:focus {
-    color: #888;
+    color: var(--text-400);
     text-decoration: none;
     cursor: pointer;
 }
@@ -399,19 +468,19 @@ body {
     right: 5px;
     background: none;
     border: none;
-    color: #888;
+    color: var(--text-400);
     cursor: pointer;
     font-size: 0.8em;
+}
 
-    img {
-        width: 18px;
-        height: 18px;
-        opacity: 0.7;
-    }
+.delete-note-btn img {
+    width: 18px;
+    height: 18px;
+    opacity: 0.7;
+}
 
-    &:hover img {
-        opacity: 1;
-    }
+.delete-note-btn:hover img {
+    opacity: 1;
 }
 
 #note-title-input {
@@ -433,12 +502,12 @@ body {
 
 #save-note-btn {
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
 }
 
 #cancel-note-btn {
     background: var(--accent-200);
-    color: white;
+    color: var(--on-accent);
 }
 
 #save-note-btn:hover {
@@ -465,7 +534,7 @@ body {
     padding: 5px 10px;
     border: none;
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     border-radius: 4px;
     cursor: pointer;
     font-size: 0.8em;
@@ -476,7 +545,7 @@ body {
 }
 
 .holiday {
-    color: brown;
+    color: var(--holiday-text);
 }
 
 /* 选项卡样式 */
@@ -558,18 +627,18 @@ body {
     background: var(--bg-300);
 }
 
-.fullscreen-toggle i,
-.theme-toggle i {
+.fullscreen-toggle .icon,
+.theme-toggle .icon {
     font-size: 16px;
 }
 
 #model-container {
     position: fixed;
     margin-top: 20px;
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--glass-weak);
     border-radius: 10px;
     padding: 10px;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-2);
     right: 10%;
     bottom: 10%;
 }
@@ -586,12 +655,12 @@ model-viewer {
     position: absolute;
     top: -80px;
     right: 0;
-    background-color: rgba(255, 255, 255, 0.95);
+    background-color: var(--glass);
     padding: 10px 15px;
     border-radius: 8px;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-2);
     font-size: 14px;
-    color: #333;
+    color: var(--text-100);
     display: none;
     width: 250px;
     z-index: 1000;
@@ -605,7 +674,7 @@ model-viewer {
     right: 20px;
     border-width: 10px 10px 0;
     border-style: solid;
-    border-color: rgba(255, 255, 255, 0.95) transparent transparent;
+    border-color: var(--glass) transparent transparent;
 }
 
 @keyframes fadeIn {
@@ -625,7 +694,7 @@ model-viewer {
 }
 
 .schedule-item.expired {
-    background-color: #f0f0f0;
+    background-color: var(--note-bg-expired);
     opacity: 0.7;
 }
 
@@ -656,7 +725,7 @@ model-viewer {
     background-color: var(--bg-100);
     padding: 20px;
     border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-3);
     z-index: 1000;
 }
 
@@ -673,7 +742,7 @@ model-viewer {
 #save-button {
     padding: 5px 10px;
     background-color: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     border: none;
     border-radius: 4px;
     cursor: pointer;
@@ -749,7 +818,7 @@ model-viewer {
     background-color: var(--bg-100);
     padding: 20px;
     border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-3);
     z-index: 1000;
 }
 #newspaper-details h2,
@@ -769,7 +838,7 @@ model-viewer {
 #save-index-button {
     padding: 5px 10px;
     background-color: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     border: none;
     border-radius: 4px;
     cursor: pointer;
@@ -807,10 +876,10 @@ model-viewer {
     transform: translateX(-50%);
     padding: 15px 30px;
     border-radius: 5px;
-    color: white;
+    color: var(--on-accent);
     font-weight: bold;
     z-index: 1000;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-2);
     animation-duration: 0.5s;
     animation-fill-mode: forwards;
 }
@@ -827,12 +896,12 @@ model-viewer {
 
 /* 成功提示样式 */
 .notification.success {
-    background-color: #3cb690;
+    background-color: var(--success);
 }
 
 /* 失败提示样式 */
 .notification.error {
-    background-color: #ee283c;
+    background-color: var(--danger);
 }
 
 /* 确认取消弹窗样式 */
@@ -842,7 +911,7 @@ model-viewer {
     left: 0;
     width: 100%;
     height: 100%;
-    background-color: rgba(0, 0, 0, 0.5);
+    background-color: var(--overlay-strong);
     display: flex;
     justify-content: center;
     align-items: center;
@@ -852,10 +921,10 @@ model-viewer {
 
 /* 确认取消弹窗容器样式 */
 .confirm-dialog {
-    background-color: #ffffff;
+    background-color: var(--surface-200);
     padding: 30px;
     border-radius: 10px;
-    box-shadow: 0 0 20px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--shadow-6);
     text-align: center;
     animation: slideIn 0.3s ease;
 }
@@ -875,7 +944,7 @@ model-viewer {
 /* 确认取消弹窗消息文本样式 */
 .confirm-dialog-message {
     font-size: 18px;
-    color: #333333;
+    color: var(--text-100);
     margin-bottom: 20px;
 }
 
@@ -892,7 +961,7 @@ model-viewer {
 /* 确认按钮样式 */
 .confirm-dialog-confirm {
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
     margin: 0 5px;
 }
 
@@ -903,7 +972,7 @@ model-viewer {
 /* 取消按钮样式 */
 .confirm-dialog-cancel {
     background: var(--accent-200);
-    color: white;
+    color: var(--on-accent);
     margin: 0 5px;
 }
 
@@ -918,7 +987,7 @@ model-viewer {
     cursor: pointer;
     margin-right: 5px;
     background: var(--primary-100);
-    color: white;
+    color: var(--on-accent);
 }
 
 .quick-title-button:hover {
@@ -957,14 +1026,14 @@ model-viewer {
     background: var(--bg-100);
     border-radius: 15px;
     padding: 5px 15px;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+    box-shadow: var(--shadow-1);
     transition: transform 0.3s ease, box-shadow 0.3s ease;
     animation: fadeIn 0.3s ease-out;
 }
 
 .weather-card:hover {
     transform: translateY(-2px);
-    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--shadow-5);
 }
 
 .weather-header {
@@ -996,7 +1065,7 @@ model-viewer {
     width: 100%;
 }
 
-.weather-main i {
+.weather-main .icon {
     font-size: 2em;
     color: var(--primary-100);
 }
@@ -1029,7 +1098,7 @@ model-viewer {
     font-size: 0.9em;
 }
 
-.detail-item i {
+.detail-item .icon {
     color: var(--primary-100);
     font-size: 1.1em;
 }
@@ -1061,7 +1130,7 @@ model-viewer {
     position: fixed;
     top: 50%;
     left: 50%;
-    color: #ffffff;
+    color: var(--on-accent);
 }
 
 /* ============================================
@@ -1088,9 +1157,9 @@ model-viewer {
     right: 10%;
     width: 120px;
     height: 120px;
-    background: radial-gradient(circle, #FFD700 30%, transparent 70%);
+    background: radial-gradient(circle, var(--sky-sun) 30%, transparent 70%);
     border-radius: 50%;
-    box-shadow: 0 0 40px rgba(255, 215, 0, 0.6);
+    box-shadow: 0 0 40px var(--sky-sun-glow);
     animation: sunPulse 4s ease-in-out infinite;
 }
 
@@ -1101,7 +1170,7 @@ model-viewer {
     right: 13%;
     width: 80px;
     height: 40px;
-    background: rgba(255, 255, 255, 0.6);
+    background: var(--cloud-soft);
     border-radius: 50%;
     filter: blur(8px);
     animation: cloudFloat 8s ease-in-out infinite;
@@ -1122,7 +1191,7 @@ model-viewer {
     position: absolute;
     width: 2px;
     height: 15px;
-    background: linear-gradient(to bottom, transparent, rgba(100, 149, 237, 0.6));
+    background: linear-gradient(to bottom, transparent, var(--rain-drop));
     animation: rainFall linear infinite;
 }
 
@@ -1143,7 +1212,7 @@ model-viewer {
     position: absolute;
     width: 8px;
     height: 8px;
-    background: white;
+    background: var(--snow-flake);
     border-radius: 50%;
     opacity: 0.8;
     animation: snowFall linear infinite;
@@ -1180,7 +1249,7 @@ model-viewer {
     position: absolute;
     width: 3px;
     height: 3px;
-    background: white;
+    background: var(--star);
     border-radius: 50%;
     animation: starTwinkle ease-in-out infinite;
 }
