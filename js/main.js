@@ -1,10 +1,11 @@
-// 导入calendar模块
-import { Calendar } from './calendar.js';
 // 导入外部数据源（天气 / 热榜），统一处理超时、重试与缓存
 import { getWeather, getCachedWeather, getHotList, HOT_SOURCES } from './data-sources.js';
-// 导入HolidayManager模块
-// 注意：Calendar 实例由 calendar.js 在 DOMContentLoaded 中统一创建，
-// 此处通过派发 'calendar:refresh' 事件触发重渲染，避免双重初始化
+// 便签存储层：chrome.storage + 旧数据迁移 + 稳定 id
+import { addNote, loadNotes, removeNote, setNoteCompleted, onNotesChanged } from './notes-store.js';
+// 节日/节气单一数据源
+import { getUpcomingHolidays } from './holidays.js';
+// 说明：Calendar 实例由 calendar.js 在 DOMContentLoaded 中统一创建，
+// 便签变化通过 window 的 calendar:refresh 事件触发日历重渲染，避免双重初始化
 // 定义浅色和深色两组颜色
 const LIGHT_COLORS = ['#f8d86a', '#bacf65', '#b9dec9', '#5698c3', '#f9cb8b', '#dfecd5', '#E48897', '#FBDD79', '#EDA0AD', '#D7CED7', '#C1C5E3', '#83C0E5', '#9CE0DA', '#9FD6A0', '#B4D58D', '#E0E8F0', '#FFC0CD', '#C9EBDA', '#55BB8A', '#A8E4CA', '#DCE4A7', '#FBCDAE', '#A7A7DA', '#E4A7DA', '#f7f4ed', '#F5ECD7', '#ccccd6', '#a4cab6'];
 const DARK_COLORS = ['#000000']; // 修改为纯黑色
@@ -22,29 +23,24 @@ function setRandomBackground(theme = 'light') {
  * 同时保持按钮的展开或关闭状态。
  * 当便签数量超过 3 条时显示按钮，否则隐藏。
  */
-function checkShowMoreButtonStatus() {
+/**
+ * 根据便签数量更新「展开/收起」按钮状态，并保持当前的展开状态。
+ * @param {Array} notes 当前便签列表（已排序）
+ */
+function checkShowMoreButtonStatus(notes) {
     const showMoreBtn = document.getElementById('show-more-btn');
-    const notes = JSON.parse(localStorage.getItem('notes')) || [];
-    const isExpanded = showMoreBtn?.textContent === '收起'; // 判断当前是否为展开状态
-    if (notes.length > 3) {
-        showMoreBtn.style.display = 'block';
-    } else {
-        showMoreBtn.style.display = 'none';
-    }
-    // 保持之前的展开或关闭状态
+    if (!showMoreBtn) return;
+    const list = Array.isArray(notes) ? notes : [];
+    const isExpanded = showMoreBtn.textContent === '收起';
+    showMoreBtn.style.display = list.length > 3 ? 'block' : 'none';
+    const items = document.querySelectorAll('.schedule-item');
     if (isExpanded) {
         showMoreBtn.textContent = '收起';
-        const items = document.querySelectorAll('.schedule-item');
-        items.forEach(item => {
-            item.style.display = 'block'; // 展开状态显示所有便签
-        });
+        items.forEach(item => { item.style.display = 'block'; });
     } else {
         showMoreBtn.textContent = '展开';
-        const items = document.querySelectorAll('.schedule-item');
         items.forEach((item, index) => {
-            if (index >= 3) {
-                item.style.display = 'none'; // 非展开状态隐藏多余便签
-            }
+            if (index >= 3) item.style.display = 'none';
         });
     }
 }
@@ -92,7 +88,7 @@ cancelNoteBtn.addEventListener('click', () => {
     noteModal.style.display = 'none';
 });
 // 保存便签
-saveNoteBtn.addEventListener('click', () => {
+saveNoteBtn.addEventListener('click', async () => {
     const noteTitle = noteTitleInput.value.trim(); // 获取标题
     if (!noteTitle) {
         // 显示错误提示
@@ -105,113 +101,108 @@ saveNoteBtn.addEventListener('click', () => {
         noteText = noteTitle; // 获取标题
     }
     if (noteText && noteTitle) {
-        const now = new Date();
-        const notes = JSON.parse(localStorage.getItem('notes')) || [];
-        const formattedTime = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-        notes.push({
+        // 存储层负责生成 id、时间戳与排序；渲染由 notes:changed 事件驱动
+        await addNote({
             title: noteTitle,
             text: noteText,
-            time: formattedTime,
-            completed: false,
-            reminder: `${dateInput.value} ${timeInput.value}`
+            reminder: `${dateInput.value} ${timeInput.value}`.trim()
         });
-        // 获取当前时间并格式化为 YYYY-MM-DD HH:mm:ss
-        const today = new Date(Date.now() - 86400000);
-        today.setHours(23, 59, 59, 999);
-        // 优化排序逻辑：未过期按时间排序，过期置后
-        notes.sort((a, b) => {
-            const aDate = new Date(a.reminder);
-            const bDate = new Date(b.reminder);
-            const aExpired = aDate < today;
-            const bExpired = bDate < today;
-            if (aExpired && !bExpired) return 1;
-            if (!aExpired && bExpired) return -1;
-            return aDate - bDate;
-        });
-        localStorage.setItem('notes', JSON.stringify(notes));
-        loadNotes();
         noteInput.value = ''; // 清空输入框
         noteTitleInput.value = ''; // 清空标题输入框
         noteModal.style.display = 'none'; // 关闭模态框
-        // 新增刷新页面功能
-        // window.location.reload();
         window.dispatchEvent(new Event('calendar:refresh')); // 通知日历重渲染
-        checkShowMoreButtonStatus(); // 检查并更新 "更多" 按钮状态-保持内容的展开或关闭状态
-        // 显示成功提示
         showNotification('操作成功！', 'success');
     }
 });
 // 获取"更多"按钮
 const showMoreBtn = document.getElementById('show-more-btn');
-// 从本地存储加载便签
-function loadNotes() {
-    const notes = JSON.parse(localStorage.getItem('notes')) || [];
-    // 获取当前时间并格式化为 YYYY-MM-DD HH:mm:ss
-    const now = new Date(Date.now() - 86400000);
-    now.setHours(23, 59, 59, 999);
-    // 优化排序逻辑：未过期按时间排序，过期置后
-    notes.sort((a, b) => {
-        const aDate = new Date(a.reminder);
-        const bDate = new Date(b.reminder);
-        const aExpired = aDate < now;
-        const bExpired = bDate < now;
-        if (aExpired && !bExpired) return 1;
-        if (!aExpired && bExpired) return -1;
-        return aDate - bDate;
-    });
-    scheduleContent.innerHTML = '';
-    notes.forEach((note, index) => {
-        const noteItem = document.createElement('div');
-        const noteDate = new Date(note.reminder);
-        noteDate.setHours(0, 0, 0, 0); // 保持提醒日期的0点
-        const today = new Date(Date.now() - 86400000);
-        today.setHours(23, 59, 59, 999);
-        const isExpired = noteDate < today;
-        noteItem.className = `schedule-item ${isExpired ? 'expired' : ''}`;
-        noteItem.innerHTML = `
-            <div class="schedule-time">${note.reminder}</div>
-            <div>
-                <div><strong>${new Date(note.reminder) < today ? '' : `<input type="checkbox" ${note.completed ? 'checked' : ''} class="rili-checkbox" data-index="${index}">`}${note.title}</strong>: <span class="note-text ${note.completed ? 'completed' : ''}" title="${note.text}">${note.text.substring(0, 25)}</span></div>
-            </div>
-            <button class="delete-note-btn" data-index="${index}"><img data-index="${index}" class="delete-note-btn" src="images/close.png" alt="关闭" /></button>
-        `;
-        scheduleContent.appendChild(noteItem);
-    });
-    // 控制"更多"按钮的显示
-    checkShowMoreButtonStatus(); // 检查并更新 "更多" 按钮状态-保持内容的展开或关闭状态
+/**
+ * 判断便签是否已过期（提醒日早于昨天）
+ */
+function isNoteExpired(note) {
+    const noteDate = new Date(note.reminder);
+    if (isNaN(noteDate.getTime())) return false;
+    noteDate.setHours(0, 0, 0, 0);
+    const cutoff = new Date(Date.now() - 86400000);
+    cutoff.setHours(23, 59, 59, 999);
+    return noteDate < cutoff;
 }
-// 删除便签
-scheduleContent.addEventListener('click', (e) => {
-    if (e.target.classList.contains('delete-note-btn')) {
-        const index = e.target.getAttribute('data-index');
-        const notes = JSON.parse(localStorage.getItem('notes')) || [];
-        showConfirmDialog('确定要删除这个便签吗？',
-            () => {
-                // 确认操作的回调函数
-                
-                notes.splice(index, 1);
-                localStorage.setItem('notes', JSON.stringify(notes));
-                loadNotes();
-                window.dispatchEvent(new Event('calendar:refresh')); // 通知日历重渲染
-                checkShowMoreButtonStatus(); // 检查并更新 "更多" 按钮状态-保持内容的展开或关闭状态
-                // 显示成功提示
-                showNotification('操作成功！', 'success');
-            },
-            () => {
-                // 取消操作的回调函数
-                
-            }
-        );
-        // if (confirm('确定要删除这个便签吗？')) {
-        //     notes.splice(index, 1);
-        //     localStorage.setItem('notes', JSON.stringify(notes));
-        //     loadNotes();
-        //     calendar.renderCalendar(); // 重新渲染日历
-        //     checkShowMoreButtonStatus(); // 检查并更新 "更多" 按钮状态-保持内容的展开或关闭状态
-        //     // 显示成功提示
-        //     showNotification('操作成功！', 'success');
-        // }
+/**
+ * 用 DOM API 构建单条便签，避免用户输入被当作 HTML 解析
+ */
+function buildNoteItem(note) {
+    const expired = isNoteExpired(note);
+    const item = document.createElement('div');
+    item.className = `schedule-item${expired ? ' expired' : ''}`;
+    item.dataset.id = note.id;
+
+    const time = document.createElement('div');
+    time.className = 'schedule-time';
+    time.textContent = note.reminder;
+
+    const body = document.createElement('div');
+    const titleLine = document.createElement('div');
+    const strong = document.createElement('strong');
+    if (!expired) {
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'rili-checkbox';
+        checkbox.dataset.id = note.id;
+        checkbox.checked = note.completed;
+        strong.appendChild(checkbox);
     }
+    strong.appendChild(document.createTextNode(note.title));
+    titleLine.appendChild(strong);
+    titleLine.appendChild(document.createTextNode(': '));
+
+    const text = document.createElement('span');
+    text.className = `note-text${note.completed ? ' completed' : ''}`;
+    text.title = note.text;
+    text.textContent = note.text.length > 25 ? note.text.slice(0, 25) : note.text;
+    titleLine.appendChild(text);
+    body.appendChild(titleLine);
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'delete-note-btn';
+    deleteBtn.dataset.id = note.id;
+    deleteBtn.title = '删除便签';
+    const icon = document.createElement('img');
+    icon.className = 'delete-note-btn';
+    icon.dataset.id = note.id;
+    icon.src = 'images/close.png';
+    icon.alt = '关闭';
+    deleteBtn.appendChild(icon);
+
+    item.appendChild(time);
+    item.appendChild(body);
+    item.appendChild(deleteBtn);
+    return item;
+}
+/**
+ * 从存储加载便签并渲染（存储变化时由 notes:changed 事件触发）
+ */
+async function renderNotes() {
+    if (!scheduleContent) return;
+    const notes = await loadNotes();
+    const fragment = document.createDocumentFragment();
+    notes.forEach(note => fragment.appendChild(buildNoteItem(note)));
+    scheduleContent.innerHTML = '';
+    scheduleContent.appendChild(fragment);
+    checkShowMoreButtonStatus(notes);
+}
+// 删除便签（按 id 定位，不受排序影响）
+scheduleContent.addEventListener('click', (e) => {
+    const deleteBtn = e.target.closest('.delete-note-btn');
+    if (!deleteBtn) return;
+    const id = deleteBtn.dataset.id;
+    showConfirmDialog('确定要删除这个便签吗？',
+        async () => {
+            await removeNote(id);
+            window.dispatchEvent(new Event('calendar:refresh')); // 通知日历重渲染
+            showNotification('操作成功！', 'success');
+        },
+        () => {}
+    );
 });
 // 初始化时监听 quick-title-buttons 容器的点击事件
 
@@ -493,15 +484,15 @@ function updateThemeButton(theme) {
         themeText.textContent = '切换暗色';
     }
 }
-// 监听存储变化
-window.addEventListener('storage', () => loadNotes());
+// 监听便签变化（同页保存、日历勾选、其他标签页修改都会触发）
+onNotesChanged(() => { renderNotes(); });
 // 初始化
 document.addEventListener('DOMContentLoaded', () => {
     const savedTheme = localStorage.getItem('theme') || 'light';
     setRandomBackground(savedTheme); // 使用保存的主题初始化背景色
     updateClock();
     setInterval(updateClock, 1000);
-    loadNotes();
+    renderNotes();
     updateHolidayCountdown();
     initWeatherRetry(); // 失败状态下点击卡片 / 网络恢复时重试
     fetchWeather(); // 获取天气数据（先缓存后网络）
@@ -556,137 +547,84 @@ async function initIndexJson() {
     } catch (error) {
     }
 }
+/**
+ * 更新左侧节假日卡片：取最近的两个节日/纪念日
+ * 日期全部来自 holidays.js（节气为天文计算、农历节日按农历换算），
+ * 每次重建卡片，避免过期卡片残留在页面上。
+ */
 async function updateHolidayCountdown() {
-    const today = new Date();
-    let currentYear = today.getFullYear();
-    //所有节假日
-    // 读取自定义节日数据
-    let customHolidays = [];
+    const section = document.querySelector('.holiday-section');
+    if (!section) return;
+
+    let container = section.querySelector('.holiday-cards-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.className = 'holiday-cards-container';
+        section.appendChild(container);
+    }
+
+    let upcoming = [];
     try {
-        const response = await fetch('./holidays.json');
-        customHolidays = await response.json();
+        upcoming = await getUpcomingHolidays(new Date(), 2);
     } catch (error) {
-        console.error('读取自定义节日数据失败:', error);
+        console.error('计算节假日失败:', error);
+        return;
     }
-    // 转换自定义节日日期格式
-    const todayStart = new Date(today);
-    todayStart.setHours(0, 0, 0, 0); // 将时间归零，只比较日期
-    const processedCustom = customHolidays.map(holiday => {
-        let date;
-        if (holiday.type === 'lunar') {
-            date = chineseLunar.lunarToSolar(currentYear, holiday.month, holiday.day);
-            date = new Date(date);
-            date.setHours(0, 0, 0, 0); // 将时间归零，只比较日期
-            if (date < todayStart) date.setFullYear(date.getFullYear() + 1);
-        } else {
-            date = new Date(currentYear, holiday.month - 1, holiday.day);
-            date.setHours(0, 0, 0, 0); // 将时间归零，只比较日期
-            if (date < todayStart) date.setFullYear(date.getFullYear() + 1);
-        }
-        return {
-            name: holiday.name,
-            date: date,
-            description: holiday._comment
-        };
+
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    container.innerHTML = '';
+    upcoming.forEach(holiday => {
+        container.appendChild(createHolidayCard(holiday, todayStart));
     });
-    // 定义辅助函数：创建归零时间的日期
-    function createNormalizedDate(year, month, day) {
-        const date = new Date(year, month - 1, day);
-        date.setHours(0, 0, 0, 0);
-        return date;
-    }
-    // 法定假日列表（所有日期都归零处理）
-    const statutoryHolidays = [
-        { name: '元旦', date: createNormalizedDate(currentYear + (createNormalizedDate(currentYear, 1, 1) < todayStart ? 1 : 0), 1, 1) },
-        { name: '劳动节', date: createNormalizedDate(currentYear + (createNormalizedDate(currentYear, 5, 1) < todayStart ? 1 : 0), 5, 1) },
-        { name: '国庆节', date: createNormalizedDate(currentYear + (createNormalizedDate(currentYear, 10, 1) < todayStart ? 1 : 0), 10, 1) }
-    ];
-    // 农历节日列表
-    const lunarHolidays = [
-        { name: '春节', date: (() => { const d = getLunarFestivalDate(currentYear + (getLunarFestivalDate(currentYear, '春节').setHours(0,0,0,0) < todayStart ? 1 : 0), '春节'); d.setHours(0,0,0,0); return d; })() },
-        { name: '清明节', date: (() => { const d = getLunarFestivalDate(currentYear + (getLunarFestivalDate(currentYear, '清明节').setHours(0,0,0,0) < todayStart ? 1 : 0), '清明节'); d.setHours(0,0,0,0); return d; })() },
-        { name: '端午节', date: (() => { const d = getLunarFestivalDate(currentYear + (getLunarFestivalDate(currentYear, '端午节').setHours(0,0,0,0) < todayStart ? 1 : 0), '端午节'); d.setHours(0,0,0,0); return d; })() },
-        { name: '中秋节', date: (() => { const d = getLunarFestivalDate(currentYear + (getLunarFestivalDate(currentYear, '中秋节').setHours(0,0,0,0) < todayStart ? 1 : 0), '中秋节'); d.setHours(0,0,0,0); return d; })() }
-    ];
-    const holidays = [...processedCustom, ...statutoryHolidays, ...lunarHolidays];
-    // 节假日排序
-    holidays.sort((a, b) => a.date - b.date);
-    // 添加日期有效性检查
-    const validDates = holidays.filter(holiday => holiday.date instanceof Date && !isNaN(holiday.date));
-    // 取最近的两个有效节假日（包括今天的节假日）
-    const nextHolidays = validDates.filter(holiday => {
-        const holidayDate = new Date(holiday.date);
-        holidayDate.setHours(0, 0, 0, 0); // 将时间归零，只比较日期
-        const todayStart = new Date(today);
-        todayStart.setHours(0, 0, 0, 0); // 将时间归零，只比较日期
-        return holidayDate >= todayStart;
-    }).slice(0, 2);
-    
-    // 更新自定义节日卡片显示
-    nextHolidays.forEach(holiday => {
-        const cardId = `${holiday.name.replace(/[\s＀-￿]/g, '-')}-card`;
-        const cardElement = document.getElementById(cardId) || createHolidayCard(holiday);
-        cardElement.style.display = 'flex';
-    });
-    function createHolidayCard(holiday) {
-        let container = document.querySelector('.holiday-cards-container');
-        if (!container) {
-            container = document.createElement('div');
-            container.className = 'holiday-cards-container';
-            const section = document.querySelector('.holiday-section');
-            if (section) section.appendChild(container);
-            else return;
-        }
-        const card = document.createElement('div');
-        card.className = 'holiday-card';
-        card.id = `${holiday.name.replace(/[\s＀-￿]/g, '-')}-card`;
-        // 计算距离今天的天数
-        const todayStart = new Date(today);
-        todayStart.setHours(0, 0, 0, 0);
-        const holidayStart = new Date(holiday.date);
-        holidayStart.setHours(0, 0, 0, 0);
-        const daysDiff = Math.ceil((holidayStart - todayStart) / (1000 * 60 * 60 * 24));
-        // 根据天数显示不同的文案
-        let countdownText = '';
-        if (daysDiff === 0) {
-            countdownText = `🎉 今天是${holiday.name}！`;
-        } else if (daysDiff === 1) {
-            countdownText = `明天就是${holiday.name}了！`;
-        } else {
-            countdownText = `距离${holiday.name}还有 ${daysDiff} 天`;
-        }
-        card.innerHTML = `
-            <div class="holiday-icon">${holiday.description == undefined ? holiday.name.slice(0, 1) : '<img src="images/1.jpg" alt="" srcset="" style="width: 28px;height: 28px;border-radius: 6px;">'}</div>
-            <div>
-                <div class="holiday-info">${holiday.name}</div>
-                <div id="new-year-count" class="holiday-info-mini">${countdownText}${holiday.description == undefined ? '' : ' ' + holiday.description}</div>
-            </div>
-        `;
-        container.appendChild(card);
-        return card;
-    }
 }
-// 获取农历节日的准确日期
-function getLunarFestivalDate(year, festival) {
-    let lunarDate;
-    switch (festival) {
-        case '春节':
-            lunarDate = chineseLunar.lunarToSolar(year, 1, 1); // 农历正月初一
-            break;
-        case '清明节':
-            lunarDate = new Date(year, 3, 4); // 清明节通常在阳历4月4日或5日
-            break;
-        case '端午节':
-            lunarDate = chineseLunar.lunarToSolar(year, 5, 5); // 农历五月初五
-            break;
-        case '中秋节':
-            lunarDate = chineseLunar.lunarToSolar(year, 8, 15); // 农历八月十五
-            break;
-        default:
-            lunarDate = null;
+/**
+ * 构建一张节假日倒计时卡片（DOM 方式，避免名称/备注里的特殊字符破坏结构）
+ * @param {{name: string, date: Date, description: string}} holiday
+ * @param {Date} todayStart 今天零点
+ */
+function createHolidayCard(holiday, todayStart) {
+    const card = document.createElement('div');
+    card.className = 'holiday-card';
+    card.style.display = 'flex';
+
+    const icon = document.createElement('div');
+    icon.className = 'holiday-icon';
+    if (holiday.description) {
+        const img = document.createElement('img');
+        img.src = 'images/1.jpg';
+        img.alt = '';
+        img.style.cssText = 'width: 28px;height: 28px;border-radius: 6px;';
+        icon.appendChild(img);
+    } else {
+        icon.textContent = holiday.name.slice(0, 1);
     }
-    return lunarDate; // 返回公历日期
+
+    const info = document.createElement('div');
+    const name = document.createElement('div');
+    name.className = 'holiday-info';
+    name.textContent = holiday.name;
+
+    const mini = document.createElement('div');
+    mini.className = 'holiday-info-mini';
+    const daysDiff = Math.ceil((holiday.date - todayStart) / 86400000);
+    let countdownText;
+    if (daysDiff === 0) {
+        countdownText = `🎉 今天是${holiday.name}！`;
+    } else if (daysDiff === 1) {
+        countdownText = `明天就是${holiday.name}了！`;
+    } else {
+        countdownText = `距离${holiday.name}还有 ${daysDiff} 天`;
+    }
+    mini.textContent = holiday.description ? `${countdownText} ${holiday.description}` : countdownText;
+
+    info.appendChild(name);
+    info.appendChild(mini);
+    card.appendChild(icon);
+    card.appendChild(info);
+    return card;
 }
+
 // 处理动态 GIF 图片的鼠标事件
 const dynamicGif = document.getElementById('dynamic-gif');
 const tooltip = document.querySelector('.tooltip');
@@ -741,23 +679,15 @@ function getLocalISODate(date) {
     return adjustedDate.toISOString().split('T');
 }
 
-// 添加复选框事件监听
-scheduleContent.addEventListener('change', (e) => {
-    if (e.target.classList.contains('rili-checkbox')) {
-        const index = e.target.dataset.index;
-        const notes = JSON.parse(localStorage.getItem('notes')) || [];
-        notes[index].completed = e.target.checked;
-        localStorage.setItem('notes', JSON.stringify(notes));
-        
-        if (e.target?.classList?.contains('rili-checkbox')) {
-            notes[e.target.dataset.index].completed = e.target.checked;
-            localStorage.setItem('notes', JSON.stringify(notes));
-            e.target.closest('.schedule-item').querySelector('.note-text').classList.toggle('completed', e.target.checked);
-        }
-        e.target.nextElementSibling?.classList?.toggle('completed');
-        // 新增刷新页面功能
-        // window.location.reload();
-    }
+// 添加复选框事件监听（按 id 更新，避免排序后下标错位）
+scheduleContent.addEventListener('change', async (e) => {
+    if (!e.target.classList.contains('rili-checkbox')) return;
+    const id = e.target.dataset.id;
+    if (!id) return;
+    await setNoteCompleted(id, e.target.checked);
+    const noteText = e.target.closest('.schedule-item')?.querySelector('.note-text');
+    if (noteText) noteText.classList.toggle('completed', e.target.checked);
+    window.dispatchEvent(new Event('calendar:refresh'));
 });
 document.addEventListener('DOMContentLoaded', () => {
     // 初始化便签快捷按钮

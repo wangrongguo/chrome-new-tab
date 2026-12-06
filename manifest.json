@@ -1,20 +1,26 @@
 {
   "manifest_version": 3,
   "name": "智能截图",
-  "version": "1.6",
+  "version": "1.7",
   "description": "一个美观实用的新标签页替代品，支持全网页截屏保存为PNG或PDF",
+  "minimum_chrome_version": "102",
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   },
   "permissions": ["storage", "activeTab", "scripting", "contextMenus"],
-  "host_permissions": ["<all_urls>"],
+  "host_permissions": [
+    "https://api.qweather.com/*",
+    "https://devapi.qweather.com/*",
+    "https://uapis.cn/*",
+    "https://api.codelife.cc/*"
+  ],
   "background": {
     "service_worker": "js/background.js"
   },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["js/confirm-dialog.js", "js/content-screenshot.js", "js/content-autorefresh.js", "js/content-clock.js"],
+      "js": ["js/content-autorefresh.js", "js/content-clock.js"],
       "run_at": "document_idle"
     }
   ],
