@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>智能截图扩展 · 代码分析报告</title>
+<style>
+  :root{
+    --bg:#fff; --ink:#1a1a1a; --mut:#666; --line:#e3e3e3;
+    --blue:#185fa5; --amber:#854f0b; --red:#a32d2d; --green:#3b6d11; --gray:#5f5e5a;
+    --blue-bg:#eef5fc; --amber-bg:#fdf3e2; --red-bg:#fcebeb; --green-bg:#eaf3de;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+    background:#f6f7f8;color:var(--ink);line-height:1.65;padding:32px 16px}
+  .wrap{max-width:920px;margin:0 auto;background:var(--bg);border:1px solid var(--line);
+    border-radius:14px;padding:32px 36px;box-shadow:0 2px 10px rgba(0,0,0,.04)}
+  h1{font-size:22px;font-weight:700;margin-bottom:4px}
+  .sub{color:var(--mut);font-size:13px;margin-bottom:24px}
+  h2{font-size:16px;font-weight:700;margin:28px 0 12px;padding-left:10px;border-left:3px solid var(--blue)}
+  h3{font-size:14px;font-weight:600;margin:16px 0 6px}
+  p,li{font-size:13.5px;color:#333}
+  table{width:100%;border-collapse:collapse;margin:8px 0;font-size:13px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#f3f4f6;font-weight:600}
+  .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;color:#fff;white-space:nowrap}
+  .t-sev{background:var(--red)} .t-sec{background:var(--amber)} .t-norm{background:var(--blue)} .t-arch{background:var(--gray)}
+  .t-ok{background:var(--green)}
+  .card{border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0;background:#fafbfc}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .kpi{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed var(--line);font-size:13px}
+  .kpi b{color:var(--blue)}
+  code{background:#f0f1f3;padding:1px 5px;border-radius:4px;font-size:12px}
+  .note{font-size:12px;color:var(--mut);margin-top:6px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut);margin:6px 0 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>智能截图扩展 · 代码分析报告</h1>
+  <div class="sub">Manifest V3 · 原生 JS · 无框架 — 分析日期 2026-08-05 · 基于全量源码通读</div>
+
+  <h2>一、项目现状</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="kpi"><span>扩展类型</span><b>Chrome MV3 扩展</b></div>
+      <div class="kpi"><span>版本 / 名称</span><b>v1.1 / 智能截图</b></div>
+      <div class="kpi"><span>核心代码</span><b>~3100 行 JS</b></div>
+      <div class="kpi"><span>技术栈</span><b>HTML/CSS/JS 原生</b></div>
+    </div>
+    <div class="card">
+      <div class="kpi"><span>运行时组件</span><b>3 类</b></div>
+      <div class="kpi"><span>功能模块</span><b>8 + 截屏</b></div>
+      <div class="kpi"><span>第三方库</span><b>2（农历/图标）</b></div>
+      <div class="kpi"><span>存储</span><b>localStorage + JSON</b></div>
+    </div>
+  </div>
+  <p class="note">由「新标签页替代品」演进而来，新增了全网页截屏能力（PNG/PDF 导出）。纯原生实现，无构建步骤。</p>
+
+  <h2>二、整体架构</h2>
+  <div class="card">
+    <h3>三大运行时</h3>
+    <table>
+      <tr><th>组件</th><th>文件</th><th>职责</th></tr>
+      <tr><td>Service Worker</td><td><code>background.js</code></td><td>截屏指令路由、快捷键、右键菜单、工具栏图标、动态注入 content script</td></tr>
+      <tr><td>New Tab 页面</td><td><code>index.html</code> + <code>main.js</code> + <code>calendar.js</code></td><td>时钟/便签/日历/天气/新闻/花盆/主题 等面板</td></tr>
+      <tr><td>Content Script</td><td><code>content-screenshot.js</code> + <code>confirm-dialog.js</code></td><td>注入所有网页，提供滚动拼接截图 + 零依赖 PDF 生成</td></tr>
+    </table>
+    <p class="note">数据流：Content Script → <code>chrome.runtime.sendMessage</code> → SW <code>captureVisibleTab</code> → 回传 dataURL 拼接。</p>
+  </div>
+
+  <h2>三、模块分析</h2>
+  <table>
+    <tr><th>模块</th><th>实现要点</th><th>状态</th></tr>
+    <tr><td>时钟/日期</td><td><code>setInterval</code> 每秒刷新，中文年月日星期</td><td><span class="tag t-ok">正常</span></td></tr>
+    <tr><td>便签系统</td><td>localStorage 持久化，按提醒时间排序，过期置后，展开/收起，自定义确认弹窗</td><td><span class="tag t-ok">正常</span></td></tr>
+    <tr><td>日历</td><td>ESM 类，农历/节气(<code>Y×D+C−L</code>)/调休标记/便签关联，点击弹详情</td><td><span class="tag t-norm">待优化</span></td></tr>
+    <tr><td>天气</td><td>和风天气 7 天预报 + 晴雨雪夜变脸特效，联动花盆场景</td><td><span class="tag t-sec">密钥泄露</span></td></tr>
+    <tr><td>新闻</td><td>10 源热榜(vvhan API)，Tab 懒加载</td><td><span class="tag t-ok">正常</span></td></tr>
+    <tr><td>虚拟花盆</td><td>3D CSS 重构 + 浇水动画 + 天气联动 + 枯萎渐进，重种后可浇水已修复</td><td><span class="tag t-ok">已修</span></td></tr>
+    <tr><td>主题切换</td><td>亮/暗双主题 + 28 随机背景色，localStorage 记忆</td><td><span class="tag t-ok">正常</span></td></tr>
+    <tr><td>截屏</td><td>Shadow DOM 隔离 UI，滚动拼接，A4 分页，手写 PDF(DCTDecode)，PNG 导出</td><td><span class="tag t-ok">可用</span></td></tr>
+  </table>
+
+  <h2>四、当前遗留问题清单</h2>
+  <h3>未修复（确认仍在代码中）</h3>
+  <table>
+    <tr><th>严重度</th><th>位置</th><th>问题</th></tr>
+    <tr><td><span class="tag t-sev">严重</span></td><td><code>main.js</code> 1008–1027</td><td>关闭按钮复制粘贴错误：<code>holidayWorkEditorClose</code>/<code>indexEditorClose</code> 的事件被绑到 <code>holidayEditorClose</code> 且判断 <code>holidayEditor</code>，导致「调休编辑」「导航编辑」弹窗关闭按钮无反应；<code>holidayEditor</code> 关闭按钮被绑定两次</td></tr>
+    <tr><td><span class="tag t-sec">安全</span></td><td><code>main.js</code> 423</td><td>和风天气 API Key 硬编码在源码，且使用已停用域名 <code>devapi.qweather.com</code></td></tr>
+    <tr><td><span class="tag t-norm">规范</span></td><td><code>calendar.js</code> 123</td><td>同步 XHR（<code>false</code> 阻塞）每次渲染日历都请求，阻塞主线程且已 deprecated</td></tr>
+    <tr><td><span class="tag t-arch">架构</span></td><td><code>main.js</code> / <code>calendar.js</code></td><td>fetch 路径 <code>./</code> 与 <code>../</code> 混用；content script 注入所有网页时 <code>../</code> 在 <code>chrome-extension://</code> 下指向扩展外，有加载失败风险</td></tr>
+    <tr><td><span class="tag t-arch">架构</span></td><td>多处</td><td>至少 6 个分散 <code>DOMContentLoaded</code>，花盆用 <code>setTimeout(100)</code> 绕时序；日历 <code>new Calendar()</code> 重复实例化（main.js:6 + calendar.js:284）</td></tr>
+    <tr><td><span class="tag t-arch">死代码</span></td><td><code>js/</code></td><td><code>three.min.js</code>、<code>model-viewer.min.js</code> 未被 <code>index.html</code> 引用</td></tr>
+    <tr><td><span class="tag t-norm">整洁</span></td><td>多处</td><td>残留 <code>console.log</code> 调试语句；<code>content-screenshot.js</code> 进度遮罩死 CSS（<code>display:none</code> 永不显示）</td></tr>
+  </table>
+
+  <h3>本会话已修复</h3>
+  <table>
+    <tr><th>项</th><th>修复内容</th></tr>
+    <tr><td><span class="tag t-ok">样式</span></td><td>style.css 去重 2069 → 1508 行（-27%）</td></tr>
+    <tr><td><span class="tag t-ok">花盆</span></td><td>3D 化 + 浇水动画 + 天气联动 + 枯萎渐进 + 重种后可浇水</td></tr>
+    <tr><td><span class="tag t-ok">截屏</span></td><td>长图拼接、UI 不截入、右键菜单、移除进度遮罩、删浮动按钮</td></tr>
+  </table>
+
+  <h2>五、代码质量评估</h2>
+  <div class="card">
+    <div class="kpi"><span>交互体验 / 视觉细节</span><b>优</b></div>
+    <div class="kpi"><span>功能完整度</span><b>优</b></div>
+    <div class="kpi"><span>截屏隔离设计（Shadow DOM）</span><b>优</b></div>
+    <div class="kpi"><span>初始化架构 / 时序管理</span><b>弱</b></div>
+    <div class="kpi"><span>安全（密钥/域名）</span><b>差</b></div>
+    <div class="kpi"><span>规范（同步 XHR / 路径）</span><b>中</b></div>
+    <div class="kpi"><span>代码整洁（死代码/日志）</span><b>中</b></div>
+  </div>
+
+  <h2>六、治理优先级建议</h2>
+  <ol>
+    <li><b>P0 严重</b>：修复 <code>main.js</code> 1008–1027 关闭按钮逻辑（4 行改正确变量名即可），恢复两个设置弹窗的可关闭性。</li>
+    <li><b>P0 安全</b>：将和风天气 Key 移出源码，改用 <code>api.qweather.com</code> 并由背景页代理或 CDN 签名，避免密钥泄露。</li>
+    <li><b>P1 规范</b>：<code>calendar.js</code> 同步 XHR 改为 <code>fetch</code> / <code>async</code>；统一 fetch 路径为 <code>./</code> 或 <code>chrome.runtime.getURL</code>。</li>
+    <li><b>P2 架构</b>：收敛分散的 <code>DOMContentLoaded</code> 为单一初始化入口；移除重复的 <code>new Calendar()</code>；删除 <code>setTimeout(100)</code> 时序 hack。</li>
+    <li><b>P3 整洁</b>：清理未引用的 <code>three.min.js</code>/<code>model-viewer.min.js</code>、多余 <code>console.log</code> 与死 CSS。</li>
+  </ol>
+
+  <p class="note">本报告仅描述代码现状，不构成任何投资建议。</p>
+</div>
+</body>
+</html>

@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "智能截图",
+  "version": "1.5",
+  "description": "一个美观实用的新标签页替代品，支持全网页截屏保存为PNG或PDF",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "permissions": ["storage", "activeTab", "scripting", "contextMenus"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "js/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["js/confirm-dialog.js", "js/content-screenshot.js", "js/content-autorefresh.js", "js/content-clock.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "screenshot": {
+      "suggested_key": { "default": "Ctrl+Shift+S", "mac": "Command+Shift+S" },
+      "description": "截取整个网页"
+    }
+  },
+  "action": {
+    "default_title": "截取整个网页",
+    "default_icon": {
+      "16": "images/icon16.png",
+      "48": "images/icon48.png",
+      "128": "images/icon128.png"
+    }
+  },
+  "chrome_url_overrides": {
+    "newtab": "index.html"
+  },
+  "icons": {
+    "16": "images/icon16.png",
+    "48": "images/icon48.png",
+    "128": "images/icon128.png"
+  }
+}
