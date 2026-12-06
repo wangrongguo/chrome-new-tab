@@ -90,7 +90,9 @@ demo008/
 │   ├── content-screenshot.js # 整页截屏 + PNG/PDF 导出（按需注入）
 │   └── content-autorefresh.js# 自动刷新面板
 ├── lib/chinese-lunar.min.js  # 农历转换（第三方）
-└── images/                   # 图标、头像、互动表情
+├── images/                   # 图标、头像、互动表情
+├── tests/                    # node --test 自检脚本（不参与扩展运行）
+└── package.json              # 仅供测试（type: module + npm test）
 ```
 
 ---
@@ -111,14 +113,30 @@ demo008/
 ## 开发
 
 - 无构建：源码即产物，改完刷新扩展即可
-- 无依赖：没有 `node_modules`，不需要 `npm install`
+- 无依赖：没有 `node_modules`，不需要 `npm install`（`package.json` 只为跑测试而存在）
 - 调试：新标签页用 DevTools 直接调；Service Worker 在 `chrome://extensions` 点「Service Worker」打开控制台
 
 改完记得回 `chrome://extensions` 重新加载，否则改动不生效。
 
+### 测试
+
+```bash
+node --test        # 或 npm test，无依赖
+```
+
+`tests/holidays.test.mjs` 用农历库的另一条路径 `solarToLunar()` 逐日反查当真值，
+与被测的 `lunarToSolar()` 路线互为校验，覆盖：农历节日 2024–2032 全量、
+自定义农历生日（含"一年两次"与"本年无"）、撞日优先级、24 节气、倒计时排序。
+
 ---
 
 ## 更新日志
+
+### v1.9（2026-12-07）
+
+- **修复农历节日错位**：`holidays.js` 把公历年直接当农历年用，而农历十一月/十二月的节日会落到下一个公历年，导致每年腊八都错（2027 年显示在 1/4，实际是 1/15；2026 年显示 1/15，实际 1/26）。改为同时试 `lunarYear-1` 与 `lunarYear` 并按公历年过滤，一个公历年里出现两次同一个月日（如 2026 年十一月十四 = 1/2 与 12/22）也能都标出来
+- **撞日优先级与注释对齐**：同一天有多个名字时按「自定义 > 法定 > 农历 > 节气」取首个，2031-10-01 显示国庆而不是中秋，2033-06-01 显示儿童节而不是端午
+- 新增 `tests/holidays.test.mjs`，用 `node --test` 跑，覆盖农历节日（2024–2032 全量对照穷举真值）、自定义生日、撞日优先级、节气数量与日期、倒计时
 
 ### v1.8（2026-12-07）
 

@@ -8,10 +8,14 @@
  * 1. 节气：用太阳视黄经天文计算（每 15° 一个节气），北京时区（UTC+8）取日期。
  *    与香港天文台 2026 年节气表逐项核对一致（见注释中的对照）。
  * 2. 农历节日：农历月/日 → 公历日期（依赖 lib/chinese-lunar.min.js 的 chineseLunar）。
+ *    农历年与公历年并不对齐：十一月、十二月会落到下一个公历年（2026 腊八 = 2027-01-15），
+ *    而一个公历年又可能装下两次同一个月日。所有换算统一走 lunarDatesInSolarYear()，
+ *    不要直接把公历年当农历年传给 lunarToSolarDate()。
  * 3. 法定节日：固定公历日期；清明不再单列，统一由节气给出。
  * 4. 自定义节日：holidays.json，支持 solar / lunar 两种类型。
  *
  * 优先级（同一天多个名称时）：自定义 > 法定 > 农历节日 > 节气。
+ * 实现方式是按此顺序 insert 并 setIfAbsent，先到先得。
  */
 
 export const SOLAR_TERM_NAMES = [
@@ -182,6 +186,25 @@ export function lunarToSolarDate(year, month, day) {
     }
 }
 
+/**
+ * 某个公历年内，农历 month/day 对应的全部公历日期（0 个 / 1 个 / 2 个）
+ *
+ * 农历十一月、十二月的节日会落到下一个公历年（如 2026 年腊八 = 2027-01-15），
+ * 所以不能直接拿公历年当农历年用——要把 lunarYear-1 和 lunarYear 都试一次，
+ * 再按公历年过滤。反过来，一个农历年只有 354 天左右，同一公历年也可能装下
+ * 两次相同的农历月日（如 2026 年十一月十四 = 01-02 与 12-22），故返回数组。
+ */
+export function lunarDatesInSolarYear(solarYear, month, day) {
+    const hits = [];
+    for (const lunarYear of [solarYear - 1, solarYear]) {
+        const date = lunarToSolarDate(lunarYear, month, day);
+        if (!date || date.getFullYear() !== solarYear) continue;
+        if (hits.some(item => item.getTime() === date.getTime())) continue;
+        hits.push(date);
+    }
+    return hits.sort((a, b) => a - b);
+}
+
 // ==============================
 // 外部 JSON 数据（模块级缓存，页面生命周期内只取一次）
 // ==============================
@@ -214,17 +237,17 @@ function loadHolidayWork() {
 }
 
 /**
- * 自定义节日在某年的具体日期
+ * 自定义节日在某个公历年内的全部日期（农历节日可能 0/1/2 天）
  */
-function resolveCustomHoliday(holiday, year) {
-    if (!holiday || typeof holiday !== 'object') return null;
+function resolveCustomHolidayDates(holiday, year) {
+    if (!holiday || typeof holiday !== 'object') return [];
     if (holiday.type === 'lunar') {
-        return lunarToSolarDate(year, Number(holiday.month), Number(holiday.day));
+        return lunarDatesInSolarYear(year, Number(holiday.month), Number(holiday.day));
     }
     const month = Number(holiday.month);
     const day = Number(holiday.day);
-    if (!month || !day) return null;
-    return new Date(year, month - 1, day);
+    if (!month || !day) return [];
+    return [new Date(year, month - 1, day)];
 }
 
 function dateKey(date) {
@@ -259,34 +282,38 @@ export function createHolidayContext(year) {
             if (!map.has(key)) map.set(key, { name, kind });
         };
 
-        // 1) 节气（优先级最低）
-        getSolarTerms(year).forEach(term => {
-            setIfAbsent(`${term.month}-${term.day}`, term.name, 'term');
+        // 同一天撞多个名字时，按注释里的优先级从高到低插入，先到先得：
+        // 自定义 > 法定 > 农历 > 节气
+
+        // 1) 自定义节日（优先级最高）
+        const customList = [];
+        customHolidays.forEach(holiday => {
+            resolveCustomHolidayDates(holiday, year).forEach(date => {
+                setIfAbsent(dateKey(date), holiday.name, 'custom');
+                customList.push({
+                    name: holiday.name,
+                    date,
+                    description: holiday._comment || holiday.description || ''
+                });
+            });
         });
 
-        // 2) 农历节日 → 换算成公历日期后入表（避免与公历节日同键冲突）
-        Object.entries(LUNAR_FESTIVALS).forEach(([key, name]) => {
-            const [month, day] = key.split('-').map(Number);
-            const date = lunarToSolarDate(year, month, day);
-            if (date) setIfAbsent(dateKey(date), name, 'lunar');
-        });
-
-        // 3) 固定公历节日
+        // 2) 固定公历节日
         Object.entries(SOLAR_FESTIVALS).forEach(([key, name]) => {
             setIfAbsent(key, name, 'statutory');
         });
 
-        // 4) 自定义节日（优先级最高，直接覆盖）
-        const customList = [];
-        customHolidays.forEach(holiday => {
-            const date = resolveCustomHoliday(holiday, year);
-            if (!date) return;
-            map.set(dateKey(date), { name: holiday.name, kind: 'custom' });
-            customList.push({
-                name: holiday.name,
-                date,
-                description: holiday._comment || holiday.description || ''
+        // 3) 农历节日：换算成公历日期后入表（一个公历年可能对应 0/1/2 天）
+        Object.entries(LUNAR_FESTIVALS).forEach(([key, name]) => {
+            const [month, day] = key.split('-').map(Number);
+            lunarDatesInSolarYear(year, month, day).forEach(date => {
+                setIfAbsent(dateKey(date), name, 'lunar');
             });
+        });
+
+        // 4) 节气（优先级最低）
+        getSolarTerms(year).forEach(term => {
+            setIfAbsent(`${term.month}-${term.day}`, term.name, 'term');
         });
 
         // 5) 调休表
@@ -338,13 +365,13 @@ const COUNTDOWN_ITEMS = [
 ];
 
 function resolveCountdownItem(item, year, context) {
-    if (item.type === 'solar') return new Date(year, item.month - 1, item.day);
-    if (item.type === 'lunar') return lunarToSolarDate(year, item.month, item.day);
+    if (item.type === 'solar') return [new Date(year, item.month - 1, item.day)];
+    if (item.type === 'lunar') return lunarDatesInSolarYear(year, item.month, item.day);
     if (item.type === 'term') {
         const term = (context.terms || []).find(t => t.name === item.term);
-        return term ? new Date(term.year, term.month - 1, term.day) : null;
+        return term ? [new Date(term.year, term.month - 1, term.day)] : [];
     }
-    return null;
+    return [];
 }
 
 function startOfDay(date) {
@@ -365,8 +392,9 @@ export async function getUpcomingHolidays(from = new Date(), count = 2) {
     for (const year of [thisYear, thisYear + 1]) {
         const context = await createHolidayContext(year);
         COUNTDOWN_ITEMS.forEach(item => {
-            const date = resolveCountdownItem(item, year, context);
-            if (date) candidates.push({ name: item.name, date, description: '' });
+            resolveCountdownItem(item, year, context).forEach(date => {
+                candidates.push({ name: item.name, date, description: '' });
+            });
         });
         context.customList.forEach(item => {
             candidates.push({ name: item.name, date: item.date, description: item.description });

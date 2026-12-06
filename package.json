@@ -1,0 +1,10 @@
+{
+  "name": "chrome-new-tab",
+  "version": "1.9.0",
+  "private": true,
+  "description": "智能截图：Chrome 新标签页 + 全网页截屏。仅用于跑测试，扩展本身不需要构建，也不依赖 node_modules。",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
