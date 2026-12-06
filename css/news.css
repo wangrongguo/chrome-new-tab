@@ -38,3 +38,11 @@
     color: #0d6efd;
     text-decoration: underline;
 }
+
+/* 加载中 / 数据源降级 / 失败提示 */
+.news-note {
+    padding: 10px 15px;
+    font-size: 13px;
+    color: #8a8f98;
+    border-bottom: 1px dashed #eceef1;
+}

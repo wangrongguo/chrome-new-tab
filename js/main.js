@@ -1,5 +1,7 @@
 // 导入calendar模块
 import { Calendar } from './calendar.js';
+// 导入外部数据源（天气 / 热榜），统一处理超时、重试与缓存
+import { getWeather, getCachedWeather, getHotList, HOT_SOURCES } from './data-sources.js';
 // 导入HolidayManager模块
 // 注意：Calendar 实例由 calendar.js 在 DOMContentLoaded 中统一创建，
 // 此处通过派发 'calendar:refresh' 事件触发重渲染，避免双重初始化
@@ -252,17 +254,23 @@ const WEATHER_ICON_MAP = {
  * @param {string} suffix - 元素ID后缀（用于区分今明两天）
  */
 function updateWeatherInfo(weatherData, suffix = '') {
+    if (!weatherData) return;
+    const setText = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = text;
+    };
     // 更新天气信息
-    document.getElementById(`weather-date${suffix}`).innerText = (suffix == '1' ? `明天/` : `今天/`) + `${weatherData.fxDate}`;
-    document.getElementById(`weather-description${suffix}`).innerText = `${weatherData.textDay}`;
-    document.getElementById(`weather-temperature${suffix}`).innerText = `${weatherData.tempMax}°C / ${weatherData.tempMin}°C`;
-    document.getElementById(`weather-humidity${suffix}`).innerText = `湿度: ${weatherData.humidity}%`;
-    document.getElementById(`weather-wind${suffix}`).innerText = `${weatherData.windDirDay}/${weatherData.windScaleDay}级`;
+    setText(`weather-date${suffix}`, (suffix == '1' ? `明天/` : `今天/`) + `${weatherData.fxDate}`);
+    setText(`weather-description${suffix}`, `${weatherData.textDay}`);
+    setText(`weather-temperature${suffix}`, `${weatherData.tempMax}°C / ${weatherData.tempMin}°C`);
+    setText(`weather-humidity${suffix}`, `湿度: ${weatherData.humidity}%`);
+    setText(`weather-wind${suffix}`, `${weatherData.windDirDay}/${weatherData.windScaleDay}级`);
     // 更新天气图标
     const weatherIcon = document.getElementById(`weather-icon${suffix}`);
-    // weatherIcon.className = 'fas weather-icon'; // 重置图标类
-    weatherIcon.setAttribute('class', 'fas weather-icon');
-    weatherIcon.classList.add(WEATHER_ICON_MAP[weatherData.textDay] || 'fa-umbrella');
+    if (weatherIcon) {
+        weatherIcon.setAttribute('class', 'fas weather-icon');
+        weatherIcon.classList.add(WEATHER_ICON_MAP[weatherData.textDay] || 'fa-umbrella');
+    }
     // 如果是今天天气（suffix为空），触发天气变脸效果
     if (suffix === '') {
         updateWeatherFaceEffect(weatherData.textDay, weatherData.tempMin, weatherData.tempMax);
@@ -350,33 +358,109 @@ function createStars(container, count) {
     }
 }
 /**
- * 获取天气数据
+ * 渲染天气（今 / 明两张卡片）
+ * @param {{today?: Object, tomorrow?: Object}} weather
+ */
+function renderWeather(weather) {
+    if (!weather) return;
+    if (weather.today) updateWeatherInfo(weather.today);
+    if (weather.tomorrow) updateWeatherInfo(weather.tomorrow, '1');
+}
+/**
+ * 天气不可用时的占位：保留卡片位置并提供重试入口，而不是把整块永久隐藏
+ * @param {string} reason - 展示给用户的简短说明
+ */
+function markWeatherUnavailable(reason) {
+    const container = document.querySelector('.weather-container');
+    if (!container) return;
+    container.style.display = '';
+    container.classList.add('weather-unavailable');
+    container.title = '点击重新获取天气';
+    const todayDate = document.getElementById('weather-date');
+    if (todayDate) todayDate.innerText = '天气数据暂不可用';
+    const tomorrowDate = document.getElementById('weather-date1');
+    if (tomorrowDate) tomorrowDate.innerText = '明天';
+    ['weather-description', 'weather-description1'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = reason || '稍后自动重试';
+    });
+    ['weather-temperature', 'weather-temperature1'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = '—';
+    });
+    ['weather-humidity', 'weather-humidity1', 'weather-wind', 'weather-wind1'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = '';
+    });
+}
+// 天气失败后的自动重试（同一时刻只保留一个定时器）
+let weatherRetryTimer = null;
+function scheduleWeatherRetry(delay = 60000) {
+    if (weatherRetryTimer) return;
+    weatherRetryTimer = setTimeout(() => {
+        weatherRetryTimer = null;
+        fetchWeather();
+    }, delay);
+}
+/**
+ * 天气容器：失败状态下点击卡片或网络恢复时立即重试
+ */
+function initWeatherRetry() {
+    const container = document.querySelector('.weather-container');
+    if (!container || container.dataset.retryBound === '1') return;
+    container.dataset.retryBound = '1';
+    container.addEventListener('click', () => {
+        if (container.classList.contains('weather-unavailable')) fetchWeather();
+    });
+    window.addEventListener('online', () => {
+        if (container.classList.contains('weather-unavailable')) fetchWeather();
+    });
+}
+/**
+ * 本地日期字符串 YYYY-MM-DD，用于判断天气缓存是否还是"今天"的
+ */
+function localDateString() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+/**
+ * 获取天气数据：先渲染缓存（6 小时内且日期是今天）保证首屏有内容，再请求网络；
+ * 网络失败时保留缓存内容，没有缓存则显示占位并 60s 后自动重试。
  */
 async function fetchWeather() {
+    let cached = null;
     try {
-        // 安全获取 API Key（扩展环境用 chrome.storage，开发环境 fallback）
-        let key = '8edfca07f6ee4946be6620bbdf90dd1e'; // 开发环境临时 key
-        if (typeof chrome !== 'undefined' && chrome.storage) {
-            const { apiKey } = await chrome.storage.local.get('weatherApiKey');
-            if (apiKey) key = apiKey;
-        }
+        cached = await getCachedWeather(6 * 60 * 60 * 1000);
+        // 昨天的缓存不能当成今天的天气展示
+        if (cached && cached.today && cached.today.fxDate !== localDateString()) cached = null;
+    } catch (err) {
+        console.warn('读取天气缓存失败:', err);
+    }
+    if (cached) renderWeather(cached);
 
-        const response = await fetch(`https://devapi.qweather.com/v7/weather/7d?location=101010100&key=${key}`);
-        const data = await response.json();
-        if (data.code === '200') {
-            // 更新今天的天气信息
-            updateWeatherInfo(data.daily[0]);
-            // 更新明天的天气信息
-            updateWeatherInfo(data.daily[1], '1');
-        } else {
-            console.error('获取天气数据失败:', data);
-            showNotification('获取天气数据失败', 'error');
-            document.querySelector('.weather-container').style.display = 'none';// 隐藏天气容器
+    try {
+        const weather = await getWeather();
+        renderWeather(weather);
+        const container = document.querySelector('.weather-container');
+        if (container) {
+            container.classList.remove('weather-unavailable');
+            container.removeAttribute('title');
         }
-    } catch (error) {
-        console.error('获取天气数据出错:', error);
-        showNotification('获取天气数据出错', 'error');
-        document.querySelector('.weather-container').style.display = 'none';// 隐藏天气容器
+        if (weatherRetryTimer) {
+            clearTimeout(weatherRetryTimer);
+            weatherRetryTimer = null;
+        }
+    } catch (err) {
+        console.error('获取天气数据失败:', err);
+        if (cached) {
+            const container = document.querySelector('.weather-container');
+            if (container) container.title = '网络不可用，当前显示的是缓存数据';
+        } else {
+            markWeatherUnavailable('稍后自动重试');
+            showNotification('天气数据源暂不可用，稍后自动重试', 'error');
+        }
+        scheduleWeatherRetry();
     }
 }
 // 主题切换功能
@@ -419,7 +503,8 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(updateClock, 1000);
     loadNotes();
     updateHolidayCountdown();
-    fetchWeather(); // 获取天气数据
+    initWeatherRetry(); // 失败状态下点击卡片 / 网络恢复时重试
+    fetchWeather(); // 获取天气数据（先缓存后网络）
     setInterval(updateHolidayCountdown, 86400000); // 每天更新一次
     initThemeToggle(); // 初始化主题切换功能
     initIndexJson(); // 初始化index.json
@@ -1057,87 +1142,66 @@ document.querySelector('.fullscreen-toggle').addEventListener('click', function 
     }
 });
 /**
- * 新闻资讯模块 - 使用 jk.lllt.top 聚合热榜 API（无需 API Key，免费稳定）
- * 替代已废弃的 api.vvhan.com，数据来自百度、微博、B站、抖音、少数派等
- * 支持的源：知乎、微博、百度、B站热搜、抖音、少数派、历史上的今天等
- * 自动重试机制：首次请求失败后等待 2s 重试一次，应对服务器偶发 500 错误
+ * 新闻资讯模块 —— 数据由 js/data-sources.js 提供
+ * 主源为 uapis 聚合热榜（微博/百度/B站/抖音/少数派/历史上的今天），
+ * 主源失败时按 data-sources.js 内的策略降级，最后回落到本地缓存。
+ * 栏目顺序与页面 data-count、data-sources.js 的 HOT_SOURCES 保持一致。
  */
-const NEWS_API_BASE = 'https://jk.lllt.top/api/juhe/hotlist.php';
-const NEWS_FETCH_TIMEOUT = 8000; // 请求超时时间（毫秒）
-// 新标签页标签 ↔ API type 参数的映射表
-// data-count 的值（0-5）对应此数组的索引
-// 只保留当前有数据的接口（2026-08-05 测试）
-const HOT_SOURCES = [
-    { name: '微博',    type: 'weibo' },
-    { name: '百度',    type: 'baidu' },
-    { name: 'B站',    type: 'bilihot' },
-    { name: '抖音',    type: 'douyin' },
-    { name: '少数派',  type: 'sspai' },
-    { name: '历史上的今天', type: 'history' }
-];
+
 /**
- * 带超时的 fetch 请求
- * @param {string} url - 请求地址
- * @param {number} timeout - 超时时间（毫秒）
- * @returns {Promise<Response>}
+ * HTML 转义：热榜标题来自第三方，直接拼 innerHTML 会被引号/尖括号破坏结构
  */
-function fetchWithTimeout(url, timeout = NEWS_FETCH_TIMEOUT) {
-    return Promise.race([
-        fetch(url, { cache: 'no-cache' }),
-        new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('请求超时')), timeout)
-        )
-    ]);
+function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[ch]);
+}
+/**
+ * 只放行 http(s) 链接，避免第三方数据里出现 javascript: 之类的协议
+ */
+function safeUrl(raw) {
+    const url = String(raw == null ? '' : raw).trim();
+    return /^https?:\/\//i.test(url) ? url : '';
+}
+/**
+ * 缓存时间戳格式化为「MM-DD HH:mm」
+ */
+function formatCacheTime(timestamp) {
+    if (!timestamp) return '';
+    const d = new Date(timestamp);
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 /**
  * 获取新闻详情数据并显示在页面上
- * 调用 jk.lllt.top 聚合热榜 API，获取指定来源的热榜数据
- * 包含自动重试机制，应对服务器偶发 500 错误
- * @param {number} index - 标签页索引（0-9），对应 HOT_SOURCES 数组下标
+ * @param {number} index - 标签页索引（0-5），对应 HOT_SOURCES 数组下标
  */
 async function getNewspaperDetail(index) {
-    modalAll.style.display = 'block';
     const source = HOT_SOURCES[index];
-    if (!source) {
+    const element = document.getElementById(`tab${index + 1}`);
+    if (!source || !element) {
         console.error('未知的新闻源索引:', index);
-        modalAll.style.display = 'none';
         return;
     }
-    const apiUrl = `${NEWS_API_BASE}?type=${source.type}`;
+    modalAll.style.display = 'block';
+    if (element.dataset.rendered !== '1') {
+        element.innerHTML = '<div class="news-note">加载中…</div>';
+    }
     try {
-        let data;
-        let lastError;
-        // 尝试请求，失败后等待 2s 重试一次
-        for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-                const response = await fetchWithTimeout(apiUrl);
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                data = await response.json();
-                break; // 成功则跳出循环
-            } catch (err) {
-                lastError = err;
-                if (attempt === 0) {
-                    console.warn(`获取${source.name}热榜首次失败（${err.message}），2s 后重试...`);
-                    await new Promise(resolve => setTimeout(resolve, 2000));
-                }
-            }
-        }
-        // 两次都失败则报错
-        if (!data) throw lastError || new Error('未知错误');
-        // 返回格式：{ success, title, data: [{index, title, hot, url, mobilUrl}] }
-        const list = data?.data;
-        if (!Array.isArray(list) || list.length === 0) throw new Error('数据为空');
-        const html = generateNewsHtml(list, source.name);
-        // index 从 0 开始，tab id 从 1 开始（tab1, tab2, ...）
-        const targetTab = `tab${index + 1}`;
-        const element = document.getElementById(targetTab);
-        if (element) {
-            element.innerHTML = html;
-        } else {
-            console.error('找不到新闻标签页:', targetTab);
-        }
+        const result = await getHotList(index);
+        const note = result.stale
+            ? `<div class="news-note">数据源暂时不可用，显示 ${escapeHtml(formatCacheTime(result.updatedAt))} 的缓存</div>`
+            : '';
+        element.innerHTML = note + generateNewsHtml(result.list);
+        element.dataset.rendered = '1';
     } catch (error) {
         console.error(`获取${source.name}热榜失败:`, error);
+        element.innerHTML = '<div class="news-note">热榜暂时不可用，请稍后重试</div>';
+        delete element.dataset.rendered;
         showNotification(`获取${source.name}热榜失败，请稍后重试`, 'error');
     } finally {
         modalAll.style.display = 'none';
@@ -1145,24 +1209,23 @@ async function getNewspaperDetail(index) {
 }
 /**
  * 生成新闻列表 HTML
- * 适配 jk.lllt.top 数据格式（有 index 字段，字段名为 mobilUrl）
- * @param {Array} list - 新闻条目数组
- * @param {string} sourceName - 来源名称（用于错误提示）
+ * @param {Array<{title: string, url: string, hot: string}>} list - 归一化后的新闻条目
  * @returns {string} HTML 字符串
  */
-function generateNewsHtml(list, sourceName) {
+function generateNewsHtml(list) {
     return list.slice(0, 30).map((item, i) => {
         const title = item.title || '';
         const truncatedTitle = title.length > 40
             ? title.slice(0, 40) + '...'
             : title;
-        // jk.lllt.top 返回 mobilUrl，部分源有 url
-        // 注意：接口偶尔返回的 URL 会被反引号包裹，需去除
-        const rawUrl = item.url || item.mobilUrl || '#';
-        const href = rawUrl.replace(/`/g, '').trim();
+        const href = safeUrl(item.url);
+        // 历史上的今天等来源没有链接，渲染为纯文本，避免出现点不动的死链
+        const content = href
+            ? `<a class="news-link" title="${escapeHtml(title)}" href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${escapeHtml(truncatedTitle)}</a>`
+            : `<span class="news-link" title="${escapeHtml(title)}">${escapeHtml(truncatedTitle)}</span>`;
         return `<div class="news-item">
             <span class="news-index">${i + 1}.</span>
-            <a class="news-link" title="${title}" href="${href}" target="_blank">${truncatedTitle}</a>
+            ${content}
         </div>`;
     }).join('');
 }

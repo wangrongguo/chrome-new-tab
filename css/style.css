@@ -940,6 +940,17 @@ model-viewer {
     flex-wrap: wrap;
 }
 
+/* 天气数据源不可用：卡片保留占位，可点击重试 */
+.weather-container.weather-unavailable {
+    cursor: pointer;
+    opacity: 0.72;
+    transition: opacity 0.2s ease;
+}
+
+.weather-container.weather-unavailable:hover {
+    opacity: 0.9;
+}
+
 .weather-card {
     flex: 1;
     min-width: 200px;
