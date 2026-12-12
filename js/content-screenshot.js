@@ -2,14 +2,14 @@
  * content-screenshot.js - 全网页截屏内容脚本
  *
  * 功能：
- * 1. 在所有网页注入浮动截屏按钮（Shadow DOM 隔离，不影响页面）
- * 2. 滚动分段截图 → Canvas 拼接 → 完整网页长图
- * 3. 支持保存为 PNG（直接下载）
+ * 1. 整页截图走 chrome.debugger + CDP Page.captureScreenshot（captureBeyondViewport），
+ *    等价于 DevTools 命令菜单的「Capture full size screenshot」，一次出图、不滚动、不拼接
+ * 2. 原生通道不可用时（DevTools 已占用调试端口等）退回滚动分屏 + Canvas 拼接
+ * 3. 支持保存为 PNG（原图直出，不经 Canvas 二次编码）
  * 4. 支持保存为 PDF（自包含 PDF 生成器，A4 分页，无需第三方库）
  * 5. 支持仅截取可见区域
  *
  * 触发方式：
- * - 点击右下角浮动按钮
  * - 键盘快捷键 Ctrl+Shift+S
  * - 点击工具栏扩展图标
  * - 右键菜单 → 截取整个网页
@@ -23,7 +23,7 @@
     window.__screenshotExtInjected = true;
 
     // ===== 常量 =====
-    const MAX_CANVAS_HEIGHT = 32767;      // Canvas 最大高度限制
+    const MAX_CANVAS_HEIGHT = 32767;      // Canvas 最大高度限制（仅拼接回退路径用）
     const CAPTURE_DELAY = 350;            // 每次截图间隔（ms），避免 captureVisibleTab 限频
     const SCROLL_SETTLE = 250;            // 滚动后等待渲染稳定时间
     const LAZY_LOAD_WAIT = 400;           // 等待懒加载内容
@@ -46,7 +46,8 @@
     let shadow = null;
     let modalEl, previewImgEl, modalFooterEl;
     let isCapturing = false;
-    let lastCanvas = null;
+    // 最近一次截屏结果：{ dataUrl, width, height }
+    let lastShot = null;
 
     // ==============================
     // 初始化
@@ -269,17 +270,20 @@
         });
 
         modalFooterEl.querySelector('.ss-save-png').addEventListener('click', () => {
-            if (lastCanvas) saveAsPNG(lastCanvas);
+            if (lastShot) saveAsPNG(lastShot);
         });
         modalFooterEl.querySelector('.ss-save-pdf').addEventListener('click', () => {
-            if (lastCanvas) saveAsPDF(lastCanvas);
+            if (lastShot) saveAsPDF(lastShot);
         });
 
         // ---- 监听来自 background 的消息 ----
-        chrome.runtime.onMessage.addListener((msg) => {
+        chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             if (msg.action === 'startScreenshot') {
+                // 先回应，避免 background 端 await sendMessage 因「通道提前关闭」而误判失败
+                sendResponse({ ok: true });
                 startScreenshot({ visibleOnly: msg.visibleOnly });
             }
+            return false;
         });
     }
 
@@ -288,7 +292,7 @@
     // ==============================
 
     /**
-     * 启动全网页截屏
+     * 启动截屏
      * @param {Object} opts - { visibleOnly: boolean } 仅截取可见区域
      */
     async function startScreenshot(opts = {}) {
@@ -296,131 +300,161 @@
         isCapturing = true;
 
         try {
-            // ---- 仅截取可见区域 ----
+            let shot;
+
             if (opts.visibleOnly) {
-                const dataUrl = await captureVisibleTab();
-                const img = await loadImage(dataUrl);
-
-                const canvas = document.createElement('canvas');
-                canvas.width = img.width;
-                canvas.height = img.height;
-                const ctx = canvas.getContext('2d');
-                ctx.fillStyle = '#fff';
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
-                ctx.drawImage(img, 0, 0);
-
-                lastCanvas = canvas;
-                showPreview(canvas);
-                return;
-            }
-
-            // ---- 全网页截屏 ----
-
-            // 获取页面完整尺寸
-            const body = document.body;
-            const html = document.documentElement;
-            const totalHeight = Math.max(
-                body.scrollHeight, html.scrollHeight,
-                body.offsetHeight, html.offsetHeight,
-                body.clientHeight, html.clientHeight
-            );
-            const viewportHeight = window.innerHeight;
-            const viewportWidth = window.innerWidth;
-
-            // 计算截图步数
-            const steps = Math.ceil(totalHeight / viewportHeight);
-            if (steps <= 0) {
-                throw new Error('无法获取页面尺寸');
-            }
-
-            // 检查 Canvas 高度限制
-            const dpr = window.devicePixelRatio || 1;
-            if (totalHeight * dpr > MAX_CANVAS_HEIGHT) {
-                showToast('页面过长，将截取前 ' +
-                    Math.floor(MAX_CANVAS_HEIGHT / dpr) + 'px 内容');
-            }
-
-            // 保存原始状态
-            const origScrollY = window.scrollY;
-            const origScrollX = window.scrollX;
-
-            // 保存原始滚动行为
-            const origScrollBehavior = html.style.scrollBehavior;
-            html.style.scrollBehavior = 'auto';
-
-            // 查找固定定位元素
-            const fixedEls = [];
-            const allEls = document.querySelectorAll('body *');
-            allEls.forEach(el => {
-                if (el === host || host.contains(el)) return;
-                const cs = getComputedStyle(el);
-                if (cs.position === 'fixed' && cs.display !== 'none') {
-                    fixedEls.push(el);
-                }
-            });
-
-            const captures = [];
-
-            // ---- 逐屏截图 ----
-            for (let i = 0; i < steps; i++) {
-                const scrollY = i * viewportHeight;
-
-                // 滚动到目标位置
-                window.scrollTo(0, scrollY);
-                await sleep(SCROLL_SETTLE);
-
-                // 第一屏保留固定元素（显示页头），其余屏隐藏避免重复
-                if (i === 0) {
-                    fixedEls.forEach(el => el.style.visibility = '');
-                } else {
-                    fixedEls.forEach(el => el.style.visibility = 'hidden');
-                }
-                await sleep(50);
-
-                // 调用 background 截图
-                const dataUrl = await captureVisibleTab();
-                captures.push({ dataUrl, scrollY });
-
-                // 限频等待
-                if (i < steps - 1) {
-                    await sleep(CAPTURE_DELAY);
+                // ---- 仅可见区域：直接抓当前视口 ----
+                const dataUrl = await withOverlaysHidden(() => captureVisibleTab());
+                shot = await shotFromDataUrl(dataUrl);
+            } else {
+                // ---- 整页：优先原生 CDP，失败才退回滚动拼接 ----
+                try {
+                    shot = await captureFullPageNative();
+                } catch (nativeErr) {
+                    console.warn('[Screenshot] 原生整页截图不可用，退回滚动拼接：', nativeErr.message);
+                    showToast('原生截屏不可用，改用滚动拼接…');
+                    shot = await captureFullPageByStitching();
                 }
             }
 
-            // ---- 恢复页面状态 ----
-            fixedEls.forEach(el => el.style.visibility = '');
-            window.scrollTo(origScrollX, origScrollY);
-            html.style.scrollBehavior = origScrollBehavior;
-
-            // ---- 拼接 ----
-            const canvas = await stitchImages(
-                captures, viewportWidth, viewportHeight, totalHeight
-            );
-            lastCanvas = canvas;
-
-            // ---- 显示预览 ----
-            showPreview(canvas);
-
+            lastShot = shot;
+            showPreview(shot);
         } catch (err) {
             console.error('[Screenshot] 截屏失败:', err);
             showToast('截屏失败: ' + err.message);
         } finally {
-            // 安全恢复：无论是否异常、是否走 visibleOnly 分支都要恢复页面状态
-            try {
-                if (typeof fixedEls !== 'undefined' && fixedEls && fixedEls.length) {
-                    fixedEls.forEach(el => el.style.visibility = '');
-                }
-                if (typeof origScrollX !== 'undefined') {
-                    window.scrollTo(origScrollX || 0, origScrollY || 0);
-                }
-                if (typeof origScrollBehavior !== 'undefined') {
-                    document.documentElement.style.scrollBehavior = origScrollBehavior;
-                }
-            } catch (e) {
-                // 忽略恢复阶段的清理错误
-            }
             isCapturing = false;
         }
+    }
+
+    /**
+     * 原生整页截图：background 用 chrome.debugger 走 CDP 的
+     * Page.captureScreenshot + captureBeyondViewport，等价 DevTools 命令菜单的
+     * 「Capture full size screenshot」——浏览器一次渲染整页再截，不滚动、不拼接。
+     */
+    async function captureFullPageNative() {
+        if (!chrome.runtime || !chrome.runtime.sendMessage) {
+            throw new Error('扩展上下文不可用');
+        }
+        const res = await withOverlaysHidden(() => sendMessage({
+            action: 'captureFullPage',
+            dpr: window.devicePixelRatio || 1
+        }));
+        if (!res || !res.ok) {
+            throw new Error((res && res.error) || '原生截图失败');
+        }
+        const img = await loadImage(res.dataUrl);
+        return { dataUrl: res.dataUrl, width: img.width, height: img.height };
+    }
+
+    /**
+     * 回退方案：滚动分屏截图 + Canvas 拼接
+     * 仅在原生通道不可用时使用（例如 DevTools 已占用调试端口、页面禁止调试）
+     */
+    async function captureFullPageByStitching() {
+        const body = document.body;
+        const html = document.documentElement;
+        const totalHeight = Math.max(
+            body.scrollHeight, html.scrollHeight,
+            body.offsetHeight, html.offsetHeight,
+            body.clientHeight, html.clientHeight
+        );
+        const viewportHeight = window.innerHeight;
+        const viewportWidth = window.innerWidth;
+        const steps = Math.ceil(totalHeight / viewportHeight);
+        if (steps <= 0) throw new Error('无法获取页面尺寸');
+
+        const dpr = window.devicePixelRatio || 1;
+        if (totalHeight * dpr > MAX_CANVAS_HEIGHT) {
+            showToast('页面过长，将截取前 ' +
+                Math.floor(MAX_CANVAS_HEIGHT / dpr) + 'px 内容');
+        }
+
+        const origScrollY = window.scrollY;
+        const origScrollX = window.scrollX;
+        const origScrollBehavior = html.style.scrollBehavior;
+        html.style.scrollBehavior = 'auto';
+
+        const fixedEls = [];
+        document.querySelectorAll('body *').forEach(el => {
+            if (el === host || host.contains(el)) return;
+            const cs = getComputedStyle(el);
+            if (cs.position === 'fixed' && cs.display !== 'none') fixedEls.push(el);
+        });
+
+        const captures = [];
+        try {
+            for (let i = 0; i < steps; i++) {
+                window.scrollTo(0, i * viewportHeight);
+                await sleep(SCROLL_SETTLE);
+                // 第一屏保留固定元素（页头照常显示），其余屏隐藏避免重复
+                fixedEls.forEach(el => { el.style.visibility = i === 0 ? '' : 'hidden'; });
+                await sleep(50);
+                const dataUrl = await captureVisibleTab();
+                captures.push({ dataUrl, scrollY: i * viewportHeight });
+                if (i < steps - 1) await sleep(CAPTURE_DELAY);
+            }
+        } finally {
+            fixedEls.forEach(el => el.style.visibility = '');
+            window.scrollTo(origScrollX, origScrollY);
+            html.style.scrollBehavior = origScrollBehavior;
+        }
+
+        const canvas = await stitchImages(captures, viewportWidth, viewportHeight, totalHeight);
+        return {
+            dataUrl: canvas.toDataURL('image/png'),
+            width: canvas.width,
+            height: canvas.height
+        };
+    }
+
+    async function shotFromDataUrl(dataUrl) {
+        const img = await loadImage(dataUrl);
+        return { dataUrl, width: img.width, height: img.height };
+    }
+
+    /**
+     * 暂时隐藏本扩展注入的浮层（预览宿主、桌面时钟、自动刷新 UI），避免被截进图里。
+     * 宿主带 all:initial !important，普通 style.visibility 会被压过，必须用 !important 写。
+     */
+    async function withOverlaysHidden(fn) {
+        const overlays = [];
+        if (host) overlays.push(host);
+        document.querySelectorAll('#__wb_clock_host, .wb-ar-root, #wb-ar-badge, #wb-ar-settings')
+            .forEach(el => { if (overlays.indexOf(el) < 0) overlays.push(el); });
+
+        const restoreList = [];
+        overlays.forEach(el => {
+            restoreList.push([
+                el,
+                el.style.getPropertyValue('visibility'),
+                el.style.getPropertyPriority('visibility')
+            ]);
+            el.style.setProperty('visibility', 'hidden', 'important');
+        });
+
+        try {
+            // 留一帧给合成器；后台标签页 rAF 会被节流，不能用 rAF 等
+            await sleep(60);
+            return await fn();
+        } finally {
+            restoreList.forEach(([el, v, prio]) => {
+                if (v) el.style.setProperty('visibility', v, prio || '');
+                else el.style.removeProperty('visibility');
+            });
+        }
+    }
+
+    function sendMessage(payload) {
+        return new Promise((resolve, reject) => {
+            chrome.runtime.sendMessage(payload, (response) => {
+                if (chrome.runtime.lastError) {
+                    reject(new Error(chrome.runtime.lastError.message));
+                } else {
+                    resolve(response);
+                }
+            });
+        });
     }
 
     // ==============================
@@ -429,56 +463,25 @@
 
     function captureVisibleTab() {
         return new Promise((resolve, reject) => {
-            // 截图前隐藏本扩展注入的所有浮层（预览宿主、桌面时钟、自动刷新按钮/标记），避免被截入。
-            // 宿主元素带 all:initial !important，普通 style.visibility 会被压过，故必须用 !important 写入。
-            const overlays = [];
-            if (host) overlays.push(host);
-            document.querySelectorAll('#__wb_clock_host, .wb-ar-root, #wb-ar-badge, #wb-ar-settings')
-                .forEach(el => { if (overlays.indexOf(el) < 0) overlays.push(el); });
+            const timer = setTimeout(() => {
+                reject(new Error('截屏超时（10秒）'));
+            }, 10000);
 
-            const restoreList = [];
-            overlays.forEach(el => {
-                restoreList.push([
-                    el,
-                    el.style.getPropertyValue('visibility'),
-                    el.style.getPropertyPriority('visibility')
-                ]);
-                el.style.setProperty('visibility', 'hidden', 'important');
-            });
-
-            const restore = () => {
-                restoreList.forEach(([el, v, prio]) => {
-                    if (v) el.style.setProperty('visibility', v, prio || '');
-                    else el.style.removeProperty('visibility');
-                });
-            };
-
-            // 等待两帧确保浏览器完成重绘后再截图
-            requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                    const timer = setTimeout(() => {
-                        restore();
-                        reject(new Error('截屏超时（10秒）'));
-                    }, 10000);
-
-                    chrome.runtime.sendMessage(
-                        { action: 'captureVisibleTab' },
-                        (response) => {
-                            restore();
-                            clearTimeout(timer);
-                            if (chrome.runtime.lastError) {
-                                reject(new Error(chrome.runtime.lastError.message));
-                            } else if (response && response.error) {
-                                reject(new Error(response.error));
-                            } else if (response && response.dataUrl) {
-                                resolve(response.dataUrl);
-                            } else {
-                                reject(new Error('截屏返回数据为空'));
-                            }
-                        }
-                    );
-                });
-            });
+            chrome.runtime.sendMessage(
+                { action: 'captureVisibleTab' },
+                (response) => {
+                    clearTimeout(timer);
+                    if (chrome.runtime.lastError) {
+                        reject(new Error(chrome.runtime.lastError.message));
+                    } else if (response && response.error) {
+                        reject(new Error(response.error));
+                    } else if (response && response.dataUrl) {
+                        resolve(response.dataUrl);
+                    } else {
+                        reject(new Error('截屏返回数据为空'));
+                    }
+                }
+            );
         });
     }
 
@@ -548,17 +551,16 @@
     // 显示预览弹窗
     // ==============================
 
-    function showPreview(canvas) {
+    function showPreview(shot) {
         const infoEl = modalEl.querySelector('.ss-modal-info');
         const dimsEl = modalEl.querySelector('.ss-dims');
 
-        // 生成预览图（压缩以节省内存）
-        const previewDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        previewImgEl.src = previewDataUrl;
+        // 原生 PNG 直出，不再经过 Canvas 二次编码，质量与内存都更省
+        previewImgEl.src = shot.dataUrl;
 
-        const sizeKB = Math.round(previewDataUrl.length * 0.75 / 1024);
-        infoEl.textContent = `${canvas.width} × ${canvas.height}px`;
-        dimsEl.textContent = `尺寸 ${canvas.width}×${canvas.height} · 预览约 ${sizeKB}KB`;
+        const sizeKB = Math.round(shot.dataUrl.length * 0.75 / 1024);
+        infoEl.textContent = `${shot.width} × ${shot.height}px`;
+        dimsEl.textContent = `尺寸 ${shot.width}×${shot.height} · 约 ${formatSize(sizeKB)}`;
 
         modalEl.style.display = 'flex';
     }
@@ -567,25 +569,25 @@
     // 保存为 PNG
     // ==============================
 
-    function saveAsPNG(canvas) {
-        canvas.toBlob((blob) => {
-            if (!blob) {
-                showToast('PNG 生成失败');
-                return;
-            }
+    function saveAsPNG(shot) {
+        try {
+            const blob = dataUrlToBlob(shot.dataUrl);
             downloadBlob(blob, getFilename('png'));
             showToast('PNG 已保存到下载文件夹');
-        }, 'image/png');
+        } catch (err) {
+            console.error('[Screenshot] PNG 保存失败:', err);
+            showToast('PNG 保存失败: ' + err.message);
+        }
     }
 
     // ==============================
     // 保存为 PDF（自包含生成器）
     // ==============================
 
-    function saveAsPDF(canvas) {
+    async function saveAsPDF(shot) {
         try {
             showToast('正在生成 PDF…');
-            const pdfBytes = generatePDF(canvas);
+            const pdfBytes = await generatePDF(shot);
             const blob = new Blob([pdfBytes], { type: 'application/pdf' });
             downloadBlob(blob, getFilename('pdf'));
             showToast('PDF 已保存到下载文件夹');
@@ -596,50 +598,47 @@
     }
 
     /**
-     * 将 Canvas 转为 PDF（A4 分页，JPEG DCTDecode 嵌入）
-     * 纯手写 PDF 二进制结构，无需任何第三方库
+     * 截屏图 → PDF（A4 分页，JPEG DCTDecode 嵌入）
+     * 纯手写 PDF 二进制结构，无需任何第三方库。
+     *
+     * 分页按 A4 版心切：整宽缩放至 595pt 后，每页正好吃下 842pt 高度对应的源像素，
+     * 因此不会像「等分切」那样把 1.5 页的内容压进一页。
      */
-    function generatePDF(canvas) {
+    async function generatePDF(shot) {
         // A4 尺寸（磅，1/72 英寸）
         const pageW = 595;
         const pageH = 842;
 
-        const imgW = canvas.width;
-        const imgH = canvas.height;
+        const imgW = shot.width;
+        const imgH = shot.height;
 
-        // 图片按页面宽度等比缩放
-        const drawW = pageW;
-        const drawH = (imgH / imgW) * pageW;
+        // 每页对应的源图高度
+        const sliceH = Math.max(1, Math.floor(pageH * imgW / pageW));
+        const numPages = Math.max(1, Math.ceil(imgH / sliceH));
 
-        // 计算分页
-        const numPages = Math.ceil(drawH / pageH);
-        const pxPerPage = Math.ceil(imgH / numPages);
+        const img = await loadImage(shot.dataUrl);
 
-        // 为每页裁剪画布并生成 JPEG
         const pages = [];
         for (let i = 0; i < numPages; i++) {
-            const srcY = i * pxPerPage;
-            const srcH = Math.min(pxPerPage, imgH - srcY);
+            const srcY = i * sliceH;
+            const srcH = Math.min(sliceH, imgH - srcY);
 
-            // 裁剪到临时画布
+            // 逐页裁到临时画布（不整张 canvas，避免超长页面撞 Canvas 高度上限）
             const tmp = document.createElement('canvas');
             tmp.width = imgW;
             tmp.height = srcH;
             const tctx = tmp.getContext('2d');
             tctx.fillStyle = '#fff';
             tctx.fillRect(0, 0, imgW, srcH);
-            tctx.drawImage(canvas, 0, srcY, imgW, srcH, 0, 0, imgW, srcH);
+            tctx.drawImage(img, 0, srcY, imgW, srcH, 0, 0, imgW, srcH);
 
             // 转 JPEG
             const dataUrl = tmp.toDataURL('image/jpeg', 0.92);
-            const b64 = dataUrl.split(',')[1];
-            const jpegBytes = base64ToUint8Array(b64);
-
             pages.push({
-                jpegBytes,
+                jpegBytes: base64ToUint8Array(dataUrl.split(',')[1]),
                 width: imgW,
                 height: srcH,
-                drawW: drawW,
+                drawW: pageW,
                 drawH: (srcH / imgW) * pageW
             });
         }
@@ -796,6 +795,20 @@
             arr[i] = bin.charCodeAt(i);
         }
         return arr;
+    }
+
+    function dataUrlToBlob(dataUrl) {
+        const comma = dataUrl.indexOf(',');
+        if (comma < 0) throw new Error('图片数据格式不正确');
+        const meta = dataUrl.substring(0, comma);
+        const mime = (meta.match(/data:([^;]+)/) || [])[1] || 'image/png';
+        const bytes = base64ToUint8Array(dataUrl.substring(comma + 1));
+        return new Blob([bytes], { type: mime });
+    }
+
+    function formatSize(kb) {
+        if (kb >= 1024) return (kb / 1024).toFixed(1) + ' MB';
+        return Math.round(kb) + ' KB';
     }
 
     function getFilename(ext) {

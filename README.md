@@ -23,13 +23,23 @@
 
 ### 二、全网页截屏
 
-三种触发方式，都走 `captureVisibleTab` 逐屏拼接：
+三种触发方式：
 
 - 快捷键 **⌘⇧S**（Windows / Linux 为 `Ctrl+Shift+S`）
 - 点工具栏图标
 - 页面右键菜单：**截取整个网页** / **截取可见区域**
 
-截完弹出预览，可保存为 **PNG** 或 **PDF**（PDF 由内置生成器按 A4 分页，不依赖第三方库）。`chrome://`、扩展页、应用商店等无法截图的页面会直接跳过。
+整页截图走 `chrome.debugger` 的 DevTools 协议，等价于 DevTools 命令菜单（⌘⇧P）里的
+**Capture full size screenshot**：把视口一次性撑到整页高度再抓一张图，不滚动、不拼接，
+固定页头只出现一次，也没有 `captureVisibleTab` 的频率限制。截完以后视口会还原。
+
+不是所有页面都能这么抓，遇到以下情况会自动退回「滚动分屏 + Canvas 拼接」：
+
+- 页面布局跟着视口高度变（`100vh` 区块）——撑高视口会把版式拉长，检测到就放弃这条路
+- DevTools 已经占用了调试端口，`chrome.debugger` 无法 attach
+- 其它 attach 失败的情况
+
+截完弹出预览，可保存为 **PNG**（原图直出，不经 Canvas 二次编码）或 **PDF**（内置生成器按 A4 版心分页，不依赖第三方库）。`chrome://`、扩展页、应用商店等页面会直接跳过。
 
 ### 三、任意网页右下角的桌面时钟
 
@@ -59,9 +69,10 @@
 | `storage` | 便签、主题、时钟位置等本地数据 |
 | `activeTab` + `scripting` | 点图标 / 快捷键 / 右键菜单时才注入截屏与时钟脚本 |
 | `contextMenus` | 右键菜单三项 |
+| `debugger` | 整页截图走 DevTools 协议（`Page.captureScreenshot`）。只在截图那一下 attach，抓完立即 detach；期间 Chrome 顶部会短暂出现"正在调试此浏览器"提示条 |
 | `host_permissions`（4 个域名） | 天气与热榜接口，见下 |
 
-`content_scripts` 只常驻 `js/content-autorefresh.js` 与 `js/content-clock.js`（匹配 `<all_urls>`，因此安装时仍会提示"读取和更改所有网站数据"）；截屏脚本改为按需注入，不常驻。
+`content_scripts` 常驻 `content-screenshot.js`、`content-autorefresh.js`、`content-clock.js`（匹配 `<all_urls>`，因此安装时仍会提示"读取和更改所有网站数据"）。截屏脚本自身有 `__screenshotExtInjected` 防重复注入守卫，与 background 的按需注入不冲突。
 
 ---
 
@@ -131,6 +142,19 @@ node --test        # 或 npm test，无依赖
 ---
 
 ## 更新日志
+
+### v2.0（2026-12-12）
+
+- **整页截图改走 DevTools 协议**：`chrome.debugger` + `Page.captureScreenshot`，等价 DevTools
+  命令菜单的 Capture full size screenshot，一次成图，不再滚动拼接
+- 踩坑记录：从 service worker 发同样的 CDP 请求时，Chrome 会退化成"逐视口截图平铺"
+  （图里页头重复、每一屏都是第一屏）；给截图加 `clip` 也会触发同样的平铺。最终采用
+  「Emulation 撑满视口 + 普通截图」，并复查页面高度，发现版式随视口变化就放弃、
+  退回滚动拼接
+- 修按钮勾选相关的两处老问题：便签复选框统一成日历那套 `label + .checkmark` 样式；
+  日历里勾选要连点两次（事件冒泡又开了一层详情弹窗）
+- PNG 保存改成原图直出（不做 Canvas 二次编码）；PDF 改按 A4 版心切页，不再等分
+- 权限新增 `debugger`，版本 1.9 → 2.0
 
 ### v1.9（2026-12-07）
 

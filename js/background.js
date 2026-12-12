@@ -2,12 +2,129 @@
  * background.js - Chrome Extension Service Worker (MV3)
  *
  * 职责：
- * 1. 接收 content script 的截屏请求，调用 captureVisibleTab
+ * 1. 接收 content script 的截屏请求
+ *    - 整页截图：chrome.debugger 跑 CDP（Emulation 撑满视口 + Page.captureScreenshot），
+ *      等价于 DevTools 命令菜单的「Capture full size screenshot」
+ *    - 可见区域：chrome.tabs.captureVisibleTab
  * 2. 监听键盘快捷键 Ctrl+Shift+S
  * 3. 监听工具栏图标点击
  * 4. 监听右键菜单
  * 5. content script 未注入时动态注入
  */
+
+// ==============================
+// 原生整页截图（CDP）
+// ==============================
+
+// 输出像素上限：避免超长页面把内存打爆（宽 × 高 × 缩放²）
+const MAX_CAPTURE_PIXELS = 50000000;
+
+/**
+ * 从 PNG 数据里读出真实像素尺寸（IHDR 固定在第 16/20 字节）
+ */
+function pngSizeFromBase64(b64) {
+    try {
+        const bin = atob(b64.slice(0, 96));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        if (bytes[0] !== 0x89 || bytes[1] !== 0x50) return null;   // \x89 P
+        const view = new DataView(bytes.buffer);
+        return { width: view.getUint32(16), height: view.getUint32(20) };
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * 用 chrome.debugger 抓整页，等价 DevTools 命令菜单的 Capture full size screenshot
+ *
+ * 实测（Chrome 158）三种写法：
+ * A. captureBeyondViewport + clip  → 平铺：页头重复、每屏都是第一屏内容
+ * B. captureBeyondViewport 无 clip → 同上（从 service worker 发出时）
+ * C. Emulation 把视口撑到整页 + 普通截图 → 正确，本实现采用这种
+ *
+ * C 的代价：截图期间页面按「整页高度」重排，用 100vh 的区块会被拉长。
+ * 换来的是真正的一张整页图：不滚动、固定页头只出现一次、不依赖 captureVisibleTab 限频。
+ *
+ * @param {number} tabId
+ * @param {number} dpr 页面 devicePixelRatio
+ * @returns {Promise<{dataUrl: string, width: number, height: number}>}
+ */
+async function captureFullPageByCDP(tabId, dpr) {
+    const target = { tabId };
+    let attached = false;
+    let emulated = false;
+    try {
+        await chrome.debugger.attach(target, '1.3');
+        attached = true;
+
+        await chrome.debugger.sendCommand(target, 'Page.enable');
+
+        const metrics = await chrome.debugger.sendCommand(target, 'Page.getLayoutMetrics');
+        // cssContentSize 是 CSS 像素下的整页尺寸；老版本协议只有 contentSize
+        const size = metrics.cssContentSize || metrics.contentSize;
+        if (!size || !size.width || !size.height) throw new Error('无法获取页面尺寸');
+
+        const cssWidth = Math.max(1, Math.ceil(size.width));
+        const cssHeight = Math.max(1, Math.ceil(size.height));
+
+        // 高清屏按 dpr 出图，总像素超限时按比例降采样，保证能出图
+        const pixelRatio = Math.max(dpr || 1, 1);
+        const rawPixels = cssWidth * cssHeight * pixelRatio * pixelRatio;
+        let scale = Math.min(pixelRatio, 2);
+        if (cssWidth * cssHeight * scale * scale > MAX_CAPTURE_PIXELS) {
+            scale = Math.max(0.5, Math.sqrt(MAX_CAPTURE_PIXELS / (cssWidth * cssHeight)));
+        }
+
+        await chrome.debugger.sendCommand(target, 'Emulation.setDeviceMetricsOverride', {
+            width: cssWidth,
+            height: cssHeight,
+            deviceScaleFactor: scale,
+            mobile: false
+        });
+        emulated = true;
+        await new Promise(r => setTimeout(r, 250));   // 等重排与绘制稳定
+
+        // 撑高视口会改变布局：用 100vh 的区块会被拉长、整页高度随之暴涨。
+        // 复查一遍整页尺寸，涨了就说明这条路不可用，抛给调用方走滚动拼接。
+        const after = await chrome.debugger.sendCommand(target, 'Page.getLayoutMetrics');
+        const afterSize = after.cssContentSize || after.contentSize;
+        if (afterSize && afterSize.height > cssHeight * 1.05) {
+            throw new Error('页面布局随视口高度变化（100vh 等），改用滚动拼接');
+        }
+
+        const shot = await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', {
+            format: 'png',
+            fromSurface: true
+        });
+        if (!shot || !shot.data) throw new Error('截屏返回数据为空');
+
+        // 尺寸以实际 PNG 为准，不靠推算
+        const actual = pngSizeFromBase64(shot.data) || {
+            width: Math.round(cssWidth * scale),
+            height: Math.round(cssHeight * scale)
+        };
+
+        return {
+            dataUrl: 'data:image/png;base64,' + shot.data,
+            width: actual.width,
+            height: actual.height
+        };
+    } finally {
+        if (emulated) {
+            try {
+                await chrome.debugger.sendCommand(target, 'Emulation.clearDeviceMetricsOverride');
+            } catch (e) { /* 忽略 */ }
+        }
+        if (attached) {
+            try {
+                await chrome.debugger.detach(target);
+            } catch (e) {
+                // 页面已关闭或已被别人接管，忽略
+            }
+        }
+    }
+}
 
 // ==============================
 // 工具函数
@@ -55,6 +172,20 @@ async function triggerScreenshot(tab, url) {
 // ==============================
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    // ---- 整页截图（CDP 原生）----
+    if (message.action === 'captureFullPage') {
+        const tabId = sender.tab && sender.tab.id;
+        if (!tabId) {
+            sendResponse({ ok: false, error: '无法确定当前标签页' });
+            return false;
+        }
+        captureFullPageByCDP(tabId, message.dpr)
+            .then(result => sendResponse({ ok: true, ...result }))
+            .catch(error => sendResponse({ ok: false, error: error.message || String(error) }));
+        return true; // 异步响应
+    }
+
+    // ---- 可见区域截图 ----
     if (message.action === 'captureVisibleTab') {
         const windowId = sender.tab ? sender.tab.windowId : chrome.windows.WINDOW_ID_CURRENT;
         chrome.tabs.captureVisibleTab(windowId, { format: 'png' }, (dataUrl) => {
@@ -66,6 +197,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         return true; // 保持消息通道开启以等待异步响应
     }
+
+    return false;
 });
 
 // ==============================
