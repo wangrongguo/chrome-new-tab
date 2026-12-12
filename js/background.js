@@ -36,6 +36,23 @@ function pngSizeFromBase64(b64) {
 }
 
 /**
+ * 截屏期间给 service worker 续命。
+ *
+ * MV3 的 worker 空闲 30s 就会被回收，回收时所有未回的消息通道直接关闭，
+ * 页面侧于是报 "The message port closed before a response was received."。
+ * chrome.debugger 的命令等待期间不保证刷新空闲计时器，所以截图过程中
+ * 定时调一次廉价 API 把它撑住，结束时立刻停掉。
+ */
+function startKeepAlive() {
+    const timer = setInterval(() => {
+        try {
+            chrome.runtime.getPlatformInfo().catch(() => {});
+        } catch (e) { /* 忽略 */ }
+    }, 20000);
+    return () => clearInterval(timer);
+}
+
+/**
  * 用 chrome.debugger 抓整页，等价 DevTools 命令菜单的 Capture full size screenshot
  *
  * 实测（Chrome 158）三种写法：
@@ -54,8 +71,16 @@ async function captureFullPageByCDP(tabId, dpr) {
     const target = { tabId };
     let attached = false;
     let emulated = false;
+    const stopKeepAlive = startKeepAlive();
     try {
-        await chrome.debugger.attach(target, '1.3');
+        try {
+            await chrome.debugger.attach(target, '1.3');
+        } catch (attachErr) {
+            // worker 上一次被回收时可能把调试会话留成了「已占用」，
+            // 先摘掉残留会话再试一次；真的被 DevTools 占着时这次仍会失败。
+            try { await chrome.debugger.detach(target); } catch (e) { /* 本来没占用 */ }
+            await chrome.debugger.attach(target, '1.3');
+        }
         attached = true;
 
         await chrome.debugger.sendCommand(target, 'Page.enable');
@@ -111,6 +136,7 @@ async function captureFullPageByCDP(tabId, dpr) {
             height: actual.height
         };
     } finally {
+        stopKeepAlive();
         if (emulated) {
             try {
                 await chrome.debugger.sendCommand(target, 'Emulation.clearDeviceMetricsOverride');
@@ -175,13 +201,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // ---- 整页截图（CDP 原生）----
     if (message.action === 'captureFullPage') {
         const tabId = sender.tab && sender.tab.id;
+
+        // 只回一次，且回的时候通道可能已经断了，不能让异常冒到消息监听里
+        let replied = false;
+        const reply = (payload) => {
+            if (replied) return;
+            replied = true;
+            try {
+                sendResponse(payload);
+            } catch (e) { /* 通道已关闭，忽略 */ }
+        };
+
         if (!tabId) {
-            sendResponse({ ok: false, error: '无法确定当前标签页' });
+            reply({ ok: false, error: '无法确定当前标签页' });
             return false;
         }
         captureFullPageByCDP(tabId, message.dpr)
-            .then(result => sendResponse({ ok: true, ...result }))
-            .catch(error => sendResponse({ ok: false, error: error.message || String(error) }));
+            .then(result => reply({ ok: true, ...result }))
+            .catch(error => reply({ ok: false, error: error.message || String(error) }));
         return true; // 异步响应
     }
 

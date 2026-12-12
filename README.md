@@ -143,6 +143,15 @@ node --test        # 或 npm test，无依赖
 
 ## 更新日志
 
+### v2.0.1（2026-12-12）
+
+- **修复整页截图偶发退回滚动拼接**：页面侧只拿到 `The message port closed before a response was received.`
+  （service worker 被回收/重启时，消息通道在响应送达前就关了）。这类失败与页面无关，
+  现在自动重试一次原生截图，重试成功就不再提示、不再退回拼接
+- 原生截图请求加了 30s 超时，通道丢失不会再让流程挂住；`chrome.debugger` 截图期间给
+  worker 保活，并在 attach 失败时先清掉上一次残留的调试会话再重试
+- 消息监听改为只回一次响应，且响应异常不会冒到监听层
+
 ### v2.0（2026-12-12）
 
 - **整页截图改走 DevTools 协议**：`chrome.debugger` + `Page.captureScreenshot`，等价 DevTools

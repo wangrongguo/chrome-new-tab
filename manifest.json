@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "智能截图",
-  "version": "2.0",
+  "version": "2.0.1",
   "description": "一个美观实用的新标签页替代品，支持整页截屏（等同 DevTools 的 Capture full size screenshot）并保存为 PNG 或 PDF",
   "minimum_chrome_version": "102",
   "content_security_policy": {

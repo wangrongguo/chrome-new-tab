@@ -28,6 +28,8 @@
     const SCROLL_SETTLE = 250;            // 滚动后等待渲染稳定时间
     const LAZY_LOAD_WAIT = 400;           // 等待懒加载内容
     const TOAST_DURATION = 3000;          // Toast 显示时长
+    const NATIVE_TIMEOUT = 30000;         // 原生整页截图请求超时（ms）
+    const NATIVE_RETRY_DELAY = 400;       // 消息通道临时断掉后重试前等待（ms）
 
     // ===== Shadow DOM 宿主 =====
     const host = document.createElement('div');
@@ -331,20 +333,50 @@
      * 原生整页截图：background 用 chrome.debugger 走 CDP 的
      * Page.captureScreenshot + captureBeyondViewport，等价 DevTools 命令菜单的
      * 「Capture full size screenshot」——浏览器一次渲染整页再截，不滚动、不拼接。
+     *
+     * background 被回收/重启时，消息通道会在响应送达前关闭，页面侧只拿到
+     * "The message port closed before a response was received."。这类失败与页面本身
+     * 无关（background 刚被新消息唤醒后就恢复正常），原地重试一次即可，不必退到滚动拼接。
      */
     async function captureFullPageNative() {
         if (!chrome.runtime || !chrome.runtime.sendMessage) {
             throw new Error('扩展上下文不可用');
         }
-        const res = await withOverlaysHidden(() => sendMessage({
-            action: 'captureFullPage',
-            dpr: window.devicePixelRatio || 1
-        }));
-        if (!res || !res.ok) {
-            throw new Error((res && res.error) || '原生截图失败');
+
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const res = await withOverlaysHidden(() => sendMessage({
+                    action: 'captureFullPage',
+                    dpr: window.devicePixelRatio || 1
+                }, NATIVE_TIMEOUT));
+
+                if (!res || !res.ok) {
+                    throw new Error((res && res.error) || '原生截图失败');
+                }
+                const img = await loadImage(res.dataUrl);
+                return { dataUrl: res.dataUrl, width: img.width, height: img.height };
+            } catch (err) {
+                lastErr = err;
+                if (attempt === 0 && isChannelError(err.message)) {
+                    await sleep(NATIVE_RETRY_DELAY);
+                    continue;
+                }
+                throw err;
+            }
         }
-        const img = await loadImage(res.dataUrl);
-        return { dataUrl: res.dataUrl, width: img.width, height: img.height };
+        throw lastErr || new Error('原生截图失败');
+    }
+
+    /**
+     * 是否为「消息通道断掉」类临时错误（与页面、截图能力无关，重试有意义）
+     */
+    function isChannelError(message) {
+        const text = String(message || '');
+        return text.includes('message port closed') ||
+            text.includes('Could not establish connection') ||
+            text.includes('Receiving end does not exist') ||
+            text.includes('超时');
     }
 
     /**
@@ -445,15 +477,40 @@
         }
     }
 
-    function sendMessage(payload) {
+    /**
+     * 给 background 发消息，支持超时。
+     * 通道被关闭（background 重启/回收）时 Chrome 只给 lastError，不会给响应，
+     * 所以这里同时兜住 lastError 与「永无响应」两种情况。
+     */
+    function sendMessage(payload, timeoutMs) {
         return new Promise((resolve, reject) => {
-            chrome.runtime.sendMessage(payload, (response) => {
-                if (chrome.runtime.lastError) {
-                    reject(new Error(chrome.runtime.lastError.message));
-                } else {
-                    resolve(response);
-                }
-            });
+            let settled = false;
+            let timer = null;
+
+            const finish = (fn, arg) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                fn(arg);
+            };
+
+            if (timeoutMs > 0) {
+                timer = setTimeout(() => {
+                    finish(reject, new Error('截屏请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）'));
+                }, timeoutMs);
+            }
+
+            try {
+                chrome.runtime.sendMessage(payload, (response) => {
+                    if (chrome.runtime.lastError) {
+                        finish(reject, new Error(chrome.runtime.lastError.message));
+                    } else {
+                        finish(resolve, response);
+                    }
+                });
+            } catch (err) {
+                finish(reject, err);
+            }
         });
     }
 
