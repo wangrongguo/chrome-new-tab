@@ -309,19 +309,16 @@ body {
     cursor: pointer;
 }
 
-.schedule-item .note-checkbox:hover {
-    accent-color: var(--primary-100);
-    outline: 2px solid var(--primary-200);
-}
-
 .schedule-item .rili-checkbox {
     margin-right: 8px;
     cursor: pointer;
 }
 
-.schedule-item .rili-checkbox:hover {
-    accent-color: var(--primary-100);
-    outline: 2px solid var(--primary-200);
+/* 复选框已统一为 label + .checkmark 结构（同日历「便签记录」），
+   原生 input 被隐藏，hover 高亮改为作用在可见的 .checkmark 上 */
+.schedule-item .checkbox-container:hover .checkmark {
+    border-color: var(--primary-100);
+    box-shadow: 0 0 0 2px var(--primary-200);
 }
 .schedule-item:hover {
     transform: translateY(-3px) rotate(1deg);

@@ -256,13 +256,31 @@ document.addEventListener('DOMContentLoaded', () => {
         calendar.renderCalendar();
     });
 
-    calendar.calendarContainer.addEventListener('click', async (e) => {
-        // 勾选便签：按 id 更新，不受排序影响
-        const checkbox = e.target.closest('.note-checkbox');
-        if (checkbox) {
-            await setNoteCompleted(checkbox.dataset.id, checkbox.checked);
-            return;
+    // 勾选便签：按 id 更新，不受排序影响。
+    // 这里必须监听 change 而不是 click：复选框包在 label 里，点 .checkmark 时
+    // e.target 是 span，closest('.note-checkbox') 返回 null，事件会继续冒泡到
+    // 下面的 .calendar-day 分支，再插一个详情弹窗盖在旧弹窗上 —— 表现为「点两次才生效」。
+    calendar.calendarContainer.addEventListener('change', async (e) => {
+        const checkbox = e.target;
+        if (!checkbox || !checkbox.classList || !checkbox.classList.contains('note-checkbox')) return;
+        const id = checkbox.dataset.id;
+        if (!id) return;
+
+        // 先就地同步当前弹窗内的文字样式，无需等待重渲染
+        const item = checkbox.closest('.note-item');
+        if (item) {
+            const title = item.querySelector('strong');
+            const content = item.querySelector('.note-content');
+            if (title) title.classList.toggle('completed', checkbox.checked);
+            if (content) content.classList.toggle('completed', checkbox.checked);
         }
+
+        await setNoteCompleted(id, checkbox.checked);
+    });
+
+    calendar.calendarContainer.addEventListener('click', async (e) => {
+        // 点击落在日期详情弹窗内部（便签勾选、文案选择）时，不再重复打开弹窗
+        if (e.target.closest && e.target.closest('.date-detail')) return;
 
         const dayElement = e.target.closest('.calendar-day');
         if (dayElement && !dayElement.classList.contains('other-month')) {

@@ -144,12 +144,22 @@ function buildNoteItem(note) {
     const titleLine = document.createElement('div');
     const strong = document.createElement('strong');
     if (!expired) {
+        // 与日历「便签记录」保持同一套结构（label + .checkmark），两处复选框外观一致
+        const box = document.createElement('label');
+        box.className = 'checkbox-container';
+
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.className = 'rili-checkbox';
         checkbox.dataset.id = note.id;
         checkbox.checked = note.completed;
-        strong.appendChild(checkbox);
+
+        const mark = document.createElement('span');
+        mark.className = 'checkmark';
+
+        box.appendChild(checkbox);
+        box.appendChild(mark);
+        strong.appendChild(box);
     }
     strong.appendChild(document.createTextNode(note.title));
     titleLine.appendChild(strong);
